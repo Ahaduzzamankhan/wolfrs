@@ -1,0 +1,22 @@
+# Rust build artifacts & Cargo state
+/target/
+**/*.rs.bk
+*.pdb
+
+# WOLFRS local runtime state
+.wolfrs/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/
+*.iml
+
+# Temporary logs & fuzz artifacts
+*.log
+/fuzz/artifacts/
+/fuzz/corpus/
