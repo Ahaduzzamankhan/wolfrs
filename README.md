@@ -3,7 +3,7 @@
 > **Next-generation, security-first, Cargo-compatible Rust package manager, adaptive build orchestrator, and unified developer toolchain.**
 
 [![Status: Architecture & Specification](https://img.shields.io/badge/status-architecture%20%26%20specification-blue)](#project-status)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green)](#license)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](#license)
 [![MSRV: 1.89.0+](https://img.shields.io/badge/MSRV-1.89.0%2B-orange)](#target-platforms--requirements)
 
 ---
@@ -146,4 +146,4 @@ All human contributors and AI agents **must** read [`analysis/rules.md`](./analy
 
 ## License
 
-Dual-licensed under **MIT OR Apache-2.0**. *(Note: `pubgrub` in `wolfrs-resolver` is `MPL-2.0` and strictly isolated under `TD-004` / `OQ-05`.)*
+Licensed under the **Apache License, Version 2.0** ([`LICENSE`](./LICENSE)). *(Note: `pubgrub` in `wolfrs-resolver` is `MPL-2.0` and strictly isolated under `TD-004` / `OQ-05`.)*

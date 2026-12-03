@@ -33,7 +33,7 @@ Tracks every open engineering question referenced across `analysis/` so unresolv
 - **Resolution Target:** Phase 11 integration spike.
 
 ### `OQ-05` — Formal `pubgrub` (`MPL-2.0`) Binary Distribution Legal Review
-- **Question:** Confirm with OSS licensing counsel that shipping dual-licensed `MIT OR Apache-2.0` `wolfrs` binaries linked against unmodified `pubgrub` (`MPL-2.0`) isolated in `wolfrs-resolver` satisfies all compliance obligations cleanly (or whether an `MIT OR Apache-2.0` CDCL solver implementation should replace it before `v1.0.0`).
+- **Question:** Confirm with OSS licensing counsel that shipping `Apache-2.0` `wolfrs` binaries linked against unmodified `pubgrub` (`MPL-2.0`) isolated in `wolfrs-resolver` satisfies all compliance obligations cleanly (or whether an `Apache-2.0` / `MIT OR Apache-2.0` CDCL solver implementation should replace it before `v1.0.0`).
 - **Affected Docs:** [dependency-policy.md](./dependency-policy.md), [technical-decisions.md](./technical-decisions.md) (`TD-004`), [risk-register.md](./risk-register.md) (`R2`).
 - **Resolution Target:** Prior to `v0.5.0-beta` / `v1.0.0` binary releases.
 

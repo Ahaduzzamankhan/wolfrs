@@ -2,7 +2,7 @@
 
 > **Document Status:** Mandatory Engineering Contract for All AI Coding Agents & Human Contributors  
 > **Project:** WOLFRS (`wolfrs`)  
-> **License:** `MIT OR Apache-2.0`  
+> **License:** `Apache-2.0`  
 > **Companion Documents:** [rules.md](./rules.md), [architecture.md](./architecture.md), [technical-decisions.md](./technical-decisions.md), [research.md](./research.md), [feature.md](./feature.md), [roadmap.md](./roadmap.md)
 
 ---
@@ -68,8 +68,8 @@ wolfrs/
 ├── rust-toolchain.toml         # Pinned stable toolchain + clippy/rustfmt components
 ├── deny.toml                   # cargo-deny license, advisory, and ban policy
 ├── README.md
-├── LICENSE-MIT
-├── LICENSE-APACHE
+├── LICENSE
+├── github.md
 ├── crates/
 │   ├── wolfrs-cli/             # Binary entrypoint, clap CLI parser, command dispatch
 │   ├── wolfrs-core/            # Shared domain IDs, WolfError taxonomy, exit codes, paths

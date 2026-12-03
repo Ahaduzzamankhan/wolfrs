@@ -94,7 +94,7 @@ All contributors and AI agents operating against GitHub **must** obey these rule
    - Strip host-specific filesystem paths via `RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/build/wolfrs"`.
    - Always pass `--locked` and verify `Cargo.lock` integrity.
 2. **Packaging Contents:**
-   - Binary (`wolfrs` / `wolfrs.exe`), `README.md`, `LICENSE-MIT`, `LICENSE-APACHE`.
+   - Binary (`wolfrs` / `wolfrs.exe`), `README.md`, `LICENSE`.
    - Never bundle `wolf` alias automatically inside release archives (`TD-008`).
 3. **Checksums & Cryptographic Signing:**
    - Collect all 5 archives in a dedicated `publish` job (`permissions: { contents: write, id-token: write }`).

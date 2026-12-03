@@ -6,7 +6,7 @@
 
 ## Purpose
 
-Enforces [rules.md](./rules.md) Section I so WOLFRS remains fast to compile, free of unmaintained/unsafe C dependencies, and legally clean under `MIT OR Apache-2.0`.
+Enforces [rules.md](./rules.md) Section I so WOLFRS remains fast to compile, free of unmaintained/unsafe C dependencies, and legally clean under `Apache-2.0`.
 
 ## Scope
 
