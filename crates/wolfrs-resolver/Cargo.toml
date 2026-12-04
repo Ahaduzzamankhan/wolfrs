@@ -1,0 +1,27 @@
+[package]
+name = "wolfrs-resolver"
+description = "Deterministic Cargo-compatible dependency resolver boundary (pubgrub isolated)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+wolfrs-core.workspace = true
+wolfrs-manifest.workspace = true
+wolfrs-registry.workspace = true
+async-trait.workspace = true
+petgraph.workspace = true
+pubgrub.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

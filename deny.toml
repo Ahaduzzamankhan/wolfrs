@@ -10,6 +10,9 @@ allow = [
     "CC0-1.0",
     "ISC",
     "MIT",
+    # Special exception: `pubgrub` (MPL-2.0) is isolated inside `wolfrs-resolver`
+    # and its types never leak across the public API boundary.
+    "MPL-2.0",
     "Unicode-3.0",
     "Zlib",
 ]

@@ -1,0 +1,18 @@
+//! Deterministic, Cargo-compatible dependency resolution.
+//!
+//! Phase 4, steps 1–2: this crate establishes the replaceable resolver boundary
+//! and a [`semver::VersionReq`] → canonical [`pubgrub::Ranges`] adapter. `pubgrub`
+//! (MPL-2.0) is isolated behind `wolfrs-resolver`; no `pubgrub` type appears in
+//! any public API.
+//!
+//! Resolution core, feature unification (Cargo v2/v3), `links` uniqueness,
+//! `petgraph` DAG, `wolfrs tree`, and `wolfrs metadata` build on this boundary.
+
+pub mod error;
+pub mod range;
+
+pub use error::{
+    DUPLICATE_LINKS, INVALID_REQUIREMENT, NO_SOLUTION, RESOLVER_LIMIT, ResolveError,
+    UNKNOWN_PACKAGE,
+};
+pub use range::{parse_req, ranges_from_req};
