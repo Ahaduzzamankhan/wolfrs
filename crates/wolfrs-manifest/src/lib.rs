@@ -9,6 +9,7 @@
 
 pub mod editor;
 pub mod error;
+pub mod lock;
 pub mod model;
 pub mod parse;
 pub mod scaffold;
@@ -19,6 +20,7 @@ pub use error::{
     INVALID_FEATURE, INVALID_MANIFEST, MANIFEST_EDIT, MANIFEST_IO, ManifestError, SCAFFOLD_ERROR,
     WORKSPACE_ERROR,
 };
+pub use lock::{LockedPackage, Lockfile, SUPPORTED_LOCK_VERSIONS};
 pub use model::{
     Dependency, Edition, Inheritable, Lints, Manifest, Package, Publish, Readme, Resolver, Target,
     TargetDependencies, WorkspacePackage, WorkspaceSection,
