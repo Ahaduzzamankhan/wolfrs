@@ -156,3 +156,68 @@ fn petgraph_dag_and_tree_render() {
     assert!(tree.contains("app"), "tree: {tree}");
     assert!(tree.contains("└── lib"), "tree: {tree}");
 }
+
+#[test]
+fn pubgrub_resolve_is_called_and_matches_backtracking() {
+    let mut snapshot = Snapshot::new();
+    snapshot.add(
+        "a",
+        vec![version("a", "1.0.0", vec![]), version("a", "1.2.0", vec![])],
+    );
+    snapshot.add("b", vec![version("b", "1.0.0", vec![dep("a", "=1.0.0")])]);
+    let roots = vec![root("a", "1"), root("b", "1")];
+
+    let pubgrub = wolfrs_resolver::pubgrub_select(&snapshot, &roots).expect("pubgrub");
+    assert_eq!(pubgrub["a"].to_string(), "1.0.0");
+    assert_eq!(pubgrub["b"].to_string(), "1.0.0");
+
+    let backtracking = resolve(&snapshot, &roots, ResolverKind::V3).expect("backtracking");
+    assert_eq!(pubgrub["a"], backtracking.packages["a"].version);
+    assert_eq!(pubgrub["b"], backtracking.packages["b"].version);
+}
+
+#[test]
+fn optional_dependency_is_re_fed_and_re_solved() {
+    let mut snapshot = Snapshot::new();
+    snapshot.add(
+        "app",
+        vec![version(
+            "app",
+            "0.1.0",
+            vec![IndexDependency {
+                name: "extra".to_owned(),
+                req: "1".to_owned(),
+                optional: true,
+                features: vec![],
+                default_features: false,
+                ..Default::default()
+            }],
+        )],
+    );
+    snapshot.add("extra", vec![version("extra", "1.0.0", vec![])]);
+
+    // No feature enabled -> `extra` not selected.
+    let bare = resolve(&snapshot, &[root("app", "0.1.0")], ResolverKind::V2).expect("bare");
+    assert!(
+        !bare.packages.contains_key("extra"),
+        "optional not enabled: {:?}",
+        bare.packages.keys()
+    );
+
+    // Request feature `extra` -> re-feed + re-solve includes `extra`.
+    let enabled = RootDependency {
+        name: "app".to_owned(),
+        package: None,
+        req: VersionReq::parse("0.1.0").expect("req"),
+        kind: DependencyKind::Normal,
+        optional: false,
+        default_features: true,
+        features: vec!["extra".to_owned()],
+    };
+    let with_extra = resolve(&snapshot, &[enabled], ResolverKind::V2).expect("with extra");
+    assert!(
+        with_extra.packages.contains_key("extra"),
+        "optional re-fed: {:?}",
+        with_extra.packages.keys()
+    );
+}

@@ -89,15 +89,27 @@ fn dep_name(dependency: &wolfrs_registry::IndexDependency) -> &str {
 }
 
 /// Whether an index dependency should contribute a version constraint.
-fn include_dependency(dependency: &wolfrs_registry::IndexDependency) -> bool {
-    // Cargo-compatible subset: non-optional normal/build deps; target filtering
-    // and dev-dep exclusion are handled by the caller's snapshot filtering.
-    !dependency.optional
-        && matches!(
-            DependencyKind::from_index(dependency.kind.as_deref()),
-            DependencyKind::Normal | DependencyKind::Build
-        )
-        && dependency.target.is_none()
+fn include_dependency(
+    dependency: &wolfrs_registry::IndexDependency,
+    package: &str,
+    optional_enabled: &BTreeMap<String, std::collections::BTreeSet<String>>,
+) -> bool {
+    let kind_ok = matches!(
+        DependencyKind::from_index(dependency.kind.as_deref()),
+        DependencyKind::Normal | DependencyKind::Build
+    );
+    let target_ok = dependency.target.is_none();
+    if !kind_ok || !target_ok {
+        return false;
+    }
+    if !dependency.optional {
+        return true;
+    }
+    // Optional re-feed: only include an optional dependency when a feature
+    // (`dep:name`, `name`, `name/feature`, `name?/feature`) enabled it.
+    optional_enabled
+        .get(package)
+        .is_some_and(|enabled| enabled.contains(&dependency.name))
 }
 
 /// Resolves a dependency graph.
@@ -128,7 +140,24 @@ pub fn resolve(
         request.default_features = request.default_features || root.default_features;
     }
 
-    let selected = solve(snapshot, &requirements, &BTreeMap::new(), 0)?;
+    // First pass without optional dependencies.
+    let first = solve(
+        snapshot,
+        &requirements,
+        &BTreeMap::new(),
+        0,
+        &BTreeMap::new(),
+    )?;
+    // Optional re-feed: discover which optional dependencies features enabled,
+    // then re-solve including exactly those optional edges.
+    let optional_enabled = collect_optionals(snapshot, &first, &feature_requests);
+    let selected = solve(
+        snapshot,
+        &requirements,
+        &BTreeMap::new(),
+        0,
+        &optional_enabled,
+    )?;
 
     // `links` uniqueness.
     let mut links_owner: BTreeMap<String, String> = BTreeMap::new();
@@ -212,6 +241,7 @@ fn solve(
     requirements: &BTreeMap<String, Vec<VersionReq>>,
     selected: &BTreeMap<String, Version>,
     depth: usize,
+    optional_enabled: &BTreeMap<String, std::collections::BTreeSet<String>>,
 ) -> Result<BTreeMap<String, Version>, ResolveError> {
     if depth > 10_000 {
         return Err(ResolveError::Limit {
@@ -255,7 +285,7 @@ fn solve(
             // Add this version's requirements.
             let mut ok = true;
             for dependency in &entry.deps {
-                if !include_dependency(dependency) {
+                if !include_dependency(dependency, &name, optional_enabled) {
                     continue;
                 }
                 let req_text = dependency.req.clone();
@@ -287,7 +317,13 @@ fn solve(
             // Prune requirements already satisfied by selected versions.
             prune(&mut next_requirements, &next_selected);
 
-            if let Ok(result) = solve(snapshot, &next_requirements, &next_selected, depth + 1) {
+            if let Ok(result) = solve(
+                snapshot,
+                &next_requirements,
+                &next_selected,
+                depth + 1,
+                optional_enabled,
+            ) {
                 return Ok(result);
             }
         }
@@ -383,4 +419,176 @@ impl Snapshot {
         }
         Ok(snapshot)
     }
+}
+
+/// A `pubgrub::DependencyProvider` over a fetched [`Snapshot`].
+#[derive(Clone, Copy, Debug)]
+pub struct SnapshotProvider<'a> {
+    snapshot: &'a Snapshot,
+    roots: &'a [RootDependency],
+}
+
+const ROOT_PACKAGE: &str = "__wolfrs_root__";
+
+impl<'a> SnapshotProvider<'a> {
+    /// Creates a provider; `roots` supply the synthetic root's constraints.
+    #[must_use]
+    pub fn new(snapshot: &'a Snapshot, roots: &'a [RootDependency]) -> Self {
+        Self { snapshot, roots }
+    }
+}
+
+impl pubgrub::DependencyProvider for SnapshotProvider<'_> {
+    type P = String;
+    type V = Version;
+    type VS = crate::range::SemverRange;
+    type M = String;
+    type Err = ResolveError;
+    type Priority = usize;
+
+    fn choose_version(
+        &self,
+        package: &String,
+        range: &Self::VS,
+    ) -> Result<Option<Version>, ResolveError> {
+        if package == ROOT_PACKAGE {
+            return Ok(Some(Version::new(0, 0, 0)));
+        }
+        Ok(self
+            .snapshot
+            .versions(package)
+            .iter()
+            .rev()
+            .find(|entry| Version::parse(&entry.vers).is_ok_and(|version| range.contains(&version)))
+            .and_then(|entry| Version::parse(&entry.vers).ok()))
+    }
+
+    fn prioritize(
+        &self,
+        package: &String,
+        range: &Self::VS,
+        _statistics: &pubgrub::PackageResolutionStatistics,
+    ) -> usize {
+        if package == ROOT_PACKAGE {
+            return 0;
+        }
+        self.snapshot
+            .versions(package)
+            .iter()
+            .filter(|entry| {
+                Version::parse(&entry.vers).is_ok_and(|version| range.contains(&version))
+            })
+            .count()
+    }
+
+    fn get_dependencies(
+        &self,
+        package: &String,
+        version: &Version,
+    ) -> Result<pubgrub::Dependencies<String, Self::VS, String>, ResolveError> {
+        let mut constraints = pubgrub::DependencyConstraints::default();
+        if package == ROOT_PACKAGE {
+            for root in self.roots {
+                if root.optional {
+                    continue;
+                }
+                let name = root.package_name().to_owned();
+                constraints.insert(name, crate::range::ranges_from_req(&root.req));
+            }
+            return Ok(pubgrub::Dependencies::Available(constraints));
+        }
+
+        let entry =
+            self.snapshot
+                .find(package, version)
+                .ok_or_else(|| ResolveError::UnknownPackage {
+                    name: package.clone(),
+                })?;
+        for dependency in &entry.deps {
+            if !include_dependency(dependency, package, &BTreeMap::new()) {
+                continue;
+            }
+            let req_text = dependency.req.clone();
+            let req = VersionReq::parse(&req_text).map_err(|source| {
+                ResolveError::InvalidRequirement {
+                    package: package.clone(),
+                    value: req_text,
+                    reason: source.to_string(),
+                }
+            })?;
+            let name = dep_name(dependency).to_owned();
+            let range = crate::range::ranges_from_req(&req);
+            constraints
+                .entry(name)
+                .and_modify(|existing| *existing = existing.intersection(&range))
+                .or_insert(range);
+        }
+        Ok(pubgrub::Dependencies::Available(constraints))
+    }
+}
+
+/// Version selection using the real `pubgrub::resolve`.
+///
+/// Returns selected `(name -> version)`, excluding the synthetic root. `links`
+/// and feature unification are applied by callers / [`resolve`].
+pub fn pubgrub_select(
+    snapshot: &Snapshot,
+    roots: &[RootDependency],
+) -> Result<std::collections::BTreeMap<String, Version>, ResolveError> {
+    let provider = SnapshotProvider::new(snapshot, roots);
+    let selected = pubgrub::resolve(&provider, ROOT_PACKAGE.to_owned(), Version::new(0, 0, 0))
+        .map_err(translate_pubgrub_error)?;
+    let mut output = std::collections::BTreeMap::new();
+    for (name, version) in selected {
+        if name == ROOT_PACKAGE {
+            continue;
+        }
+        output.insert(name, version);
+    }
+    Ok(output)
+}
+
+fn translate_pubgrub_error(error: pubgrub::PubGrubError<SnapshotProvider<'_>>) -> ResolveError {
+    match error {
+        pubgrub::PubGrubError::NoSolution(_) => ResolveError::NoSolution {
+            reason: "pubgrub found no satisfying assignment".to_owned(),
+        },
+        pubgrub::PubGrubError::ErrorRetrievingDependencies { source, .. } => source,
+        pubgrub::PubGrubError::ErrorChoosingVersion { source, .. } => source,
+        pubgrub::PubGrubError::ErrorInShouldCancel(source) => source,
+    }
+}
+
+fn collect_optionals(
+    snapshot: &Snapshot,
+    selected: &BTreeMap<String, Version>,
+    feature_requests: &BTreeMap<String, FeatureRequest>,
+) -> BTreeMap<String, std::collections::BTreeSet<String>> {
+    let mut optionals: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    for (name, version) in selected {
+        let Some(entry) = snapshot.find(name, version) else {
+            continue;
+        };
+        let mut request = feature_requests.get(name).cloned().unwrap_or_default();
+        // Merge incoming feature requests from selected edges.
+        for (other_name, other_version) in selected {
+            if other_name == name {
+                continue;
+            }
+            if let Some(other) = snapshot.find(other_name, other_version) {
+                for dependency in &other.deps {
+                    if dep_name(dependency) == name {
+                        request.features.extend(dependency.features.iter().cloned());
+                        request.default_features =
+                            request.default_features || dependency.default_features;
+                    }
+                }
+            }
+        }
+        let computed = compute_features(entry, &request);
+        if !computed.optional_deps.is_empty() {
+            optionals.insert(name.clone(), computed.optional_deps);
+        }
+    }
+    optionals
 }
