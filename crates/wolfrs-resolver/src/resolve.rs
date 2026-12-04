@@ -650,8 +650,12 @@ pub fn pubgrub_select(
 
 fn translate_pubgrub_error(error: pubgrub::PubGrubError<SnapshotProvider<'_>>) -> ResolveError {
     match error {
-        pubgrub::PubGrubError::NoSolution(_) => ResolveError::NoSolution {
-            reason: "pubgrub found no satisfying assignment".to_owned(),
+        pubgrub::PubGrubError::NoSolution(tree) => ResolveError::NoSolution {
+            reason: <pubgrub::DefaultStringReporter as pubgrub::Reporter<
+                String,
+                crate::range::SemverRange,
+                String,
+            >>::report(&tree),
         },
         pubgrub::PubGrubError::ErrorRetrievingDependencies { source, .. } => source,
         pubgrub::PubGrubError::ErrorChoosingVersion { source, .. } => source,
