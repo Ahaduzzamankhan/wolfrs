@@ -1,0 +1,74 @@
+# WOLFRS Context
+
+## What this is
+
+WOLFRS (`wolfrs`) is a security-first, Cargo-compatible Rust package manager + adaptive build orchestrator + unified developer toolchain. MSRV `1.89.0`, Edition `2024`, `Apache-2.0`. Single `wolfrs` binary (optional `wolf` alias).
+
+## Repository
+
+- **Workspace root:** `C:\Users\Fluxenite\Documents\wolfrs`
+- **Branch:** `main` (pushed to `origin`, `https://github.com/Ahaduzzamankhan/wolfrs`)
+- **Rust toolchain:** pinned `1.89.0` (`rust-toolchain.toml`); `rustfmt` + `clippy`.
+- **Cargo workspace** `resolver = "3"`, `edition = "2024"`, `default-members = ["crates/wolfrs-cli"]`.
+
+## Crates (workspace members)
+
+| Crate | Responsibility |
+|---|---|
+| `wolfrs-core` | `WolfError`, `ErrorCode`, `ErrorDomain`, `PackageId`, `PackageName`, `SourceId`, `TargetTriple`, exit codes `0..6`, `REDACTED`, `is_sensitive_key`, `redact_*` |
+| `wolfrs-diagnostics` | human + NDJSON diagnostic rendering |
+| `wolfrs-cli` | `clap` tree, `tokio` current-thread runtime, dispatch, `NotImplemented`, `wolfrs` binary |
+| `wolfrs-config` | hierarchical Cargo-compatible config, `toml_edit`, `set_value`/`remove_value`, `ConfigLoader`, trust-policy security guard, `project_config_path`/`user_config_path`, `parse_value`, `render_toml_value`, `validate_key` |
+| `wolfrs-manifest` | `Cargo.toml` typed `Manifest`, `toml_edit` `ManifestEditor`, `Workspace` discovery/inheritance, `Cargo.lock` `Lockfile` v3/v4, `init`/`new` scaffolding, `PackageName`, `Edition`, `Dependency`, `Inheritable`, `Lints`, `MAX_MANIFEST_BYTES` |
+| `wolfrs-registry` | `RegistryBackend`, `SparseHttpRegistry`, sparse `config.json`, `crate_index_path`, `expand_dl_template`, `parse_index`, `parse_index_line`, `RegistryConfig`, `IndexVersion`, `IndexDependency`, `CrateInfo`, `SearchResult`, `IndexCache`, `ETag`, `304`, offline, `public`, `DEFAULT_SPARSE_URL`, `DEFAULT_API_BASE`, HTTPS |
+| `wolfrs-resolver` | `ResolverKind::{V1,V2,V3}`, `SemverRange` + `pubgrub::VersionSet`, `VersionReq→Ranges`, `pubgrub::resolve`, `SnapshotProvider`, `pubgrub_select`, `resolve`, `resolve_with_target`, `resolve_with_msrv`, `Snapshot::from_registry`, `compute_features`, `feature_kind_allowed`, `target_matches`, `target_matches_with_features`, `links`, `petgraph`, `DependencyGraph`, `wolfrs tree`, `wolfrs metadata`, `metadata::CargoMetadata`, `ResolveError`, `proptest` |
+| `wolfrs-download` | `DownloadCoordinator`, `Semaphore`, single-flight `watch`, `RetryPolicy`, `Retry-After`, `retry_after`, jittered backoff, `429`, `5xx`, streaming dual SHA-256+BLAKE3, `.part`+`PartGuard`, `max_content_length`, `Oversized`, `Downgrade`, `INTEGRITY_MISMATCH`, `NETWORK`, `OVERSIZED`, `CANCELLED`, `DOWNGRADE`, `IO`, `wolfrs-core`, `reqwest`+`rustls`, `sha2`, `blake3`, `httpdate`, `tokio`, `tokio-stream` |
+
+Dependency DAG: `wolfrs-core` → nothing; `wolfrs-config`/`wolfrs-manifest` → `wolfrs-core`; `wolfrs-registry` → `wolfrs-core`+`wolfrs-config`; `wolfrs-resolver` → `wolfrs-core`+`wolfrs-manifest`+`wolfrs-registry`; `wolfrs-download` → `wolfrs-core`; `wolfrs-cli` → all. No crate depends on `wolfrs-cli`. `pubgrub` (MPL-2.0) isolated inside `wolfrs-resolver`, types not exposed.
+
+## Implemented commands
+
+- `wolfrs init [PATH] [--bin|--lib] [--name] [--edition 2021|2024] [--vcs git|none]`
+- `wolfrs new <PATH> [--bin|--lib] [--name] [--edition] [--vcs]`
+- `wolfrs config get|list|set|unset [--global] [--format toml|json] [--show-origin] [--show-secrets] [--force]`
+- `wolfrs info <NAME> [--format human|json]`
+- `wolfrs search <QUERY> [--limit N] [--format]`
+- `wolfrs tree [--package NAME]`
+- `wolfrs metadata [--format-version 1]`
+- `wolfrs tree`/`metadata` are **offline local `wolfrs-manifest::Workspace`** (not registry-resolved).
+- All other planned commands parse and return `WOLF-CLI-001` `NotImplemented`, never fake success.
+
+## Not implemented / honest scope
+
+- `wolfrs build/check/run/test/add/remove/install/...` `NotImplemented`.
+- **Not** a Cargo replacement; `cargo metadata` schema **subset**; `Cargo.lock` subset; resolver not fully Cargo-exact; not production-ready.
+- No `wolfrs-store` (Phase 6), `wolfrs-security` (11), `wolfrs-build` (8), no `Cargo.lock` writing, no `FEAT-OFF-001` full offline, no `wolfrs build`, no `cargo-fuzz`, no `rustls-platform-verifier`.
+- `cargo deny check` cannot run on local pinned `1.89` toolchain; CI installs `cargo-deny`. `cargo audit` runs locally.
+
+## Build & quality
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo check --workspace --all-targets
+cargo test --workspace --all-targets
+cargo test --workspace --doc
+cargo deny check
+cargo audit
+```
+
+## Rules
+
+- `analysis/` specs are authoritative (`rules.md`, `agents.md`, `roadmap.md`, `feature.md`, `architecture.md`, `crate-design.md`, `technical-decisions.md`).
+- No `unsafe`; no `.unwrap()`/`.expect()`/`panic!()` in production library code (clippy `unwrap_used`/`expect_used`/`panic`/`todo`/`unimplemented` deny); public APIs documented.
+- No unnecessary dependencies; vetted license + MSRV.
+- Conventional Commits; no secrets; `.wolfrs/` ignored; **direct commit + push to `main`, no PR** (unless asked).
+- Keep changes scoped; don't modify unrelated files.
+
+## Current state
+
+Phase 0–4 substantially implemented; Phase 5 `wolfrs-download` + 5a/5b partial; Phase 5 not full. `main`, `origin/main`, `HEAD` aligned. 5-platform CI + `release.yml`; community standards (`CONTRIBUTING`, `CODE_OF_CONDUCT`, `SECURITY`, `CHANGELOG`, `NOTICE`, `CODEOWNERS`, `.editorconfig`, `.gitattributes`, `rustfmt.toml`, `deny.toml`, `clippy.toml`).
+
+## Docs
+
+`README.md`, `analysis/`, `github.md`, `CHANGELOG.md`, `LICENSE`, `NOTICE`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`.
