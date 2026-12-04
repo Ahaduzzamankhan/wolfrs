@@ -11,6 +11,7 @@
 pub mod error;
 pub mod feature;
 pub mod graph;
+pub mod metadata;
 pub mod model;
 pub mod range;
 pub mod resolve;
@@ -21,6 +22,7 @@ pub use error::{
 };
 pub use feature::{ComputedFeatures, FeatureRequest, compute_features};
 pub use graph::DependencyGraph;
+pub use metadata::CargoMetadata;
 pub use model::{DependencyKind, Resolution, ResolvedPackage, ResolverKind};
 pub use range::{SemverRange, parse_req, ranges_from_req};
 pub use resolve::{

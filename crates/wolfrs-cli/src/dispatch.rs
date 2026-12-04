@@ -65,15 +65,16 @@ pub async fn execute(cli: &Cli) -> Result<CommandOutput, WolfError> {
         Command::Init(args) => scaffold(&cli.global, &args.path, args.options(), "wolfrs init"),
         Command::New(args) => scaffold(&cli.global, &args.path, args.options(), "wolfrs new"),
         Command::Config(args) => execute_config(&cli.global, args),
-        Command::Tree(args) => execute_tree(&cli.global, args),
-        Command::Metadata(args) => execute_metadata(&cli.global, args),
+        Command::Tree(args) => execute_tree(&cli.global, args).await,
+        Command::Metadata(args) => execute_metadata(&cli.global, args).await,
         Command::Info(args) => execute_info(&cli.global, args).await,
         Command::Search(args) => execute_search(&cli.global, args).await,
         command => Err(WolfError::not_implemented(command.label())),
     }
 }
 
-fn execute_tree(global: &GlobalArgs, args: &TreeArgs) -> Result<CommandOutput, WolfError> {
+async fn execute_tree(global: &GlobalArgs, args: &TreeArgs) -> Result<CommandOutput, WolfError> {
+    // Offline/no-network: local workspace only; never hangs on registry prefetch.
     let resolution = workspace_resolution(global)?;
     let graph = wolfrs_resolver::DependencyGraph::from_resolution(&resolution);
     let root = args
@@ -87,7 +88,10 @@ fn execute_tree(global: &GlobalArgs, args: &TreeArgs) -> Result<CommandOutput, W
     })
 }
 
-fn execute_metadata(global: &GlobalArgs, args: &MetadataArgs) -> Result<CommandOutput, WolfError> {
+async fn execute_metadata(
+    global: &GlobalArgs,
+    args: &MetadataArgs,
+) -> Result<CommandOutput, WolfError> {
     if args.format_version != 1 {
         return Err(WolfError::for_domain(
             wolfrs_core::ErrorCode::new(ErrorDomain::Cli, 2),
@@ -98,6 +102,7 @@ fn execute_metadata(global: &GlobalArgs, args: &MetadataArgs) -> Result<CommandO
         )
         .with_remediation("Use `--format-version 1`."));
     }
+    // Offline/no-network: local workspace only; never hangs on registry prefetch.
     let resolution = workspace_resolution(global)?;
     let mut packages = Vec::new();
     for package in resolution.packages.values() {
