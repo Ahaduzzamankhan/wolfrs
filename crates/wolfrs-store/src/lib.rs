@@ -468,7 +468,9 @@ impl Store {
         for file in &staged {
             self.place_blob(&file.relative, &file.digest)?;
         }
-        let files: Vec<StoredFile> = staged
+        // Path order keeps the extraction result identical to a later
+        // `manifest` read, so reuse comparisons are deterministic.
+        let mut files: Vec<StoredFile> = staged
             .iter()
             .map(|file| StoredFile {
                 path: file.path.clone(),
@@ -477,6 +479,7 @@ impl Store {
                 mode: file.mode,
             })
             .collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
         self.commit_manifest(package, &expected, archive, &files)?;
 
         Ok(Extraction {
