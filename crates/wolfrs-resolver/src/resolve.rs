@@ -275,6 +275,7 @@ pub fn resolve_with_msrv(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn solve(
     snapshot: &Snapshot,
     requirements: &BTreeMap<String, Vec<VersionReq>>,
