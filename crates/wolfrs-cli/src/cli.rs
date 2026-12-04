@@ -356,6 +356,41 @@ pub struct ConfigUnsetArgs {
     pub global: bool,
 }
 
+/// Output format for registry inspection commands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum OutputFormat {
+    /// Human-readable output.
+    #[default]
+    Human,
+    /// JSON output.
+    Json,
+}
+
+/// Arguments for `wolfrs info`.
+#[derive(Debug, Args)]
+pub struct InfoArgs {
+    /// Crate name to inspect.
+    #[arg(value_name = "NAME")]
+    pub name: String,
+    /// Output format.
+    #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+    pub format: OutputFormat,
+}
+
+/// Arguments for `wolfrs search`.
+#[derive(Debug, Args)]
+pub struct SearchArgs {
+    /// Query string.
+    #[arg(value_name = "QUERY")]
+    pub query: String,
+    /// Maximum number of results.
+    #[arg(long, default_value_t = 10, value_name = "N")]
+    pub limit: usize,
+    /// Output format.
+    #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+    pub format: OutputFormat,
+}
+
 /// Arguments after `--` forwarded to an underlying tool or test binary.
 #[derive(Debug, Default, Args)]
 pub struct PassThroughArgs {
@@ -404,9 +439,9 @@ pub enum Command {
     /// Display the dependency tree.
     Tree(StubArgs),
     /// Search a registry.
-    Search(StubArgs),
+    Search(SearchArgs),
     /// Show package information.
-    Info(StubArgs),
+    Info(InfoArgs),
     /// Publish a package.
     Publish(StubArgs),
     /// Create a distributable package archive.

@@ -12,13 +12,14 @@ mod version;
 
 pub use cli::{
     Cli, ColorMode, ConfigArgs, ConfigCommand, ConfigFormat, ConfigGetArgs, ConfigListArgs,
-    ConfigSetArgs, ConfigUnsetArgs, EditionArg, GlobalArgs, InitArgs, MessageFormatArg, NewArgs,
-    PassThroughArgs, ResourceProfile, ScaffoldArgs, SelfCommand, StubArgs, TrustPolicyArg, VcsArg,
+    ConfigSetArgs, ConfigUnsetArgs, EditionArg, GlobalArgs, InfoArgs, InitArgs, MessageFormatArg,
+    NewArgs, OutputFormat, PassThroughArgs, ResourceProfile, ScaffoldArgs, SearchArgs, SelfCommand,
+    StubArgs, TrustPolicyArg, VcsArg,
 };
 pub use dispatch::{CommandOutput, execute};
 
 use cli::Cli as ParsedCli;
-use wolfrs_core::ExitCode;
+use wolfrs_core::{ErrorCode, ErrorDomain, ExitCode, WolfError};
 use wolfrs_diagnostics::MessageFormat;
 
 /// Parses and executes a WOLFRS invocation, writing diagnostics to the supplied
@@ -40,7 +41,21 @@ where
         Ok(parsed) => {
             let format: MessageFormat = parsed.global.message_format.into();
             let color = resolve_color(parsed.global.color, stderr_is_terminal);
-            match execute(&parsed) {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    let failure = WolfError::for_domain(
+                        ErrorCode::new(ErrorDomain::Cli, 2),
+                        "could not start the async runtime",
+                    )
+                    .with_source(error);
+                    return output::emit_error(&failure, format, color, stdout, stderr);
+                }
+            };
+            match runtime.block_on(execute(&parsed)) {
                 Ok(output) => {
                     let written = output::write_and_flush(stdout, &output.stdout)
                         .and_then(|()| output::write_and_flush(stderr, &output.stderr));
@@ -96,8 +111,6 @@ mod tests {
         &["clippy"],
         &["doc"],
         &["tree"],
-        &["search"],
-        &["info"],
         &["publish"],
         &["package"],
         &["audit"],

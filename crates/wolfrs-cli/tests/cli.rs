@@ -8,9 +8,11 @@
 #![allow(clippy::expect_used)]
 
 use std::fs;
-use std::path::Path;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 
 use assert_cmd::Command;
+use std::path::Path;
 
 fn wolfrs() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin("wolfrs"))
@@ -352,4 +354,114 @@ impl Project {
             .env("HOME", &self.home);
         command
     }
+}
+
+const CLI_TEST_CHECKSUM: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn spawn_registry_mock() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind localhost");
+    let address = listener.local_addr().expect("local address");
+    let base = format!("http://{address}");
+    let base_for_response = base.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        buffer.extend_from_slice(&chunk[..read]);
+                        if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let text = String::from_utf8_lossy(&buffer);
+            let path = text.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            let body = if path == "/config.json" {
+                format!(r#"{{"dl":"https://cdn.test/{{crate}}/{{version}}","api":"{base_for_response}"}}"#).into_bytes()
+            } else if path.starts_with("/api/v1/crates") {
+                br#"{"crates":[{"name":"demo","max_version":"1.2.3","description":"demo crate","downloads":4}],"meta":{}}"#.to_vec()
+            } else {
+                format!(
+                    r#"{{"name":"demo","vers":"1.2.3","deps":[],"cksum":"{CLI_TEST_CHECKSUM}","features":{{}},"yanked":false}}"#
+                )
+                .into_bytes()
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n",
+                len = body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.write_all(&body);
+            let _ = stream.flush();
+        }
+    });
+    base
+}
+
+#[test]
+fn info_and_search_query_a_local_sparse_registry() {
+    let base = spawn_registry_mock();
+    let home = tempfile::tempdir().expect("temp home");
+
+    let output = wolfrs()
+        .args([
+            "info",
+            "demo",
+            "--format",
+            "json",
+            "--config",
+            &format!("registry.index={base}/"),
+            "--config",
+            "registry.allow-insecure-local=true",
+        ])
+        .current_dir(home.path())
+        .env("WOLFRS_HOME", home.path().join("wolfrs-home"))
+        .env("CARGO_HOME", home.path().join("cargo-home"))
+        .env("USERPROFILE", home.path())
+        .env("HOME", home.path())
+        .output()
+        .expect("info should run");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("json info");
+    assert_eq!(parsed["name"], "demo");
+    assert_eq!(parsed["version"], "1.2.3");
+
+    let output = wolfrs()
+        .args([
+            "search",
+            "demo",
+            "--format",
+            "json",
+            "--config",
+            &format!("registry.index={base}/"),
+            "--config",
+            "registry.allow-insecure-local=true",
+        ])
+        .current_dir(home.path())
+        .env("WOLFRS_HOME", home.path().join("wolfrs-home"))
+        .env("CARGO_HOME", home.path().join("cargo-home"))
+        .env("USERPROFILE", home.path())
+        .env("HOME", home.path())
+        .output()
+        .expect("search should run");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("json search");
+    assert_eq!(parsed[0]["name"], "demo");
+    assert_eq!(parsed[0]["version"], "1.2.3");
 }

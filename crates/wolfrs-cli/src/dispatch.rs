@@ -2,21 +2,23 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use serde_json::{Map, Value as JsonValue, json};
 use wolfrs_config::{
     CONFIG_IO, Config, ConfigError, ConfigLoader, ResourceProfile as ConfigResourceProfile,
     TrustPolicy as ConfigTrustPolicy, parse_value, project_config_path, remove_value,
     render_toml_value, set_value,
 };
-use wolfrs_core::{REDACTED, WolfError, is_sensitive_key};
+use wolfrs_core::{ErrorCode, ErrorDomain, REDACTED, WolfError, is_sensitive_key};
 use wolfrs_diagnostics::{MessageFormat, SCHEMA_VERSION};
 use wolfrs_manifest::{
     ScaffoldOptions, ScaffoldResult, find_project_root, init as scaffold_init, new as scaffold_new,
 };
+use wolfrs_registry::{RegistryBackend, SparseHttpRegistry};
 
 use crate::cli::{
-    Cli, Command, ConfigArgs, ConfigCommand, ConfigFormat, GlobalArgs, ResourceProfile,
-    TrustPolicyArg,
+    Cli, Command, ConfigArgs, ConfigCommand, ConfigFormat, GlobalArgs, InfoArgs, OutputFormat,
+    ResourceProfile, SearchArgs, TrustPolicyArg,
 };
 
 /// Text produced by a completed command.
@@ -58,13 +60,105 @@ impl CommandOutput {
 ///
 /// Commands scheduled for later roadmap phases return an explicit
 /// [`WolfError::not_implemented`] error rather than faking success.
-pub fn execute(cli: &Cli) -> Result<CommandOutput, WolfError> {
+pub async fn execute(cli: &Cli) -> Result<CommandOutput, WolfError> {
     match &cli.command {
         Command::Init(args) => scaffold(&cli.global, &args.path, args.options(), "wolfrs init"),
         Command::New(args) => scaffold(&cli.global, &args.path, args.options(), "wolfrs new"),
         Command::Config(args) => execute_config(&cli.global, args),
+        Command::Info(args) => execute_info(&cli.global, args).await,
+        Command::Search(args) => execute_search(&cli.global, args).await,
         command => Err(WolfError::not_implemented(command.label())),
     }
+}
+
+async fn execute_info(global: &GlobalArgs, args: &InfoArgs) -> Result<CommandOutput, WolfError> {
+    let registry = build_registry(global)?;
+    let info = registry.info(&args.name).await?;
+    let text = match args.format {
+        OutputFormat::Human => render_info(&info),
+        OutputFormat::Json => render_json(&info)?,
+    };
+    Ok(CommandOutput {
+        stdout: text,
+        stderr: String::new(),
+    })
+}
+
+async fn execute_search(
+    global: &GlobalArgs,
+    args: &SearchArgs,
+) -> Result<CommandOutput, WolfError> {
+    let registry = build_registry(global)?;
+    let results = registry.search(&args.query, args.limit).await?;
+    let text = match args.format {
+        OutputFormat::Human => render_search(&results),
+        OutputFormat::Json => render_json(&results)?,
+    };
+    Ok(CommandOutput {
+        stdout: text,
+        stderr: String::new(),
+    })
+}
+
+fn build_registry(global: &GlobalArgs) -> Result<SparseHttpRegistry, WolfError> {
+    let config = load_config(global)?;
+    let home = registry_home();
+    SparseHttpRegistry::from_config(&config, home).map_err(Into::into)
+}
+
+fn registry_home() -> PathBuf {
+    if let Some(home) = std::env::var_os("WOLFRS_HOME") {
+        return PathBuf::from(home);
+    }
+    if let Some(home) = std::env::var_os("CARGO_HOME") {
+        return PathBuf::from(home);
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        return PathBuf::from(home).join(".wolfrs");
+    }
+    PathBuf::from(".wolfrs")
+}
+
+fn render_json<T: Serialize>(value: &T) -> Result<String, WolfError> {
+    let mut rendered = serde_json::to_string_pretty(value).map_err(|source| {
+        WolfError::for_domain(
+            ErrorCode::new(ErrorDomain::Cli, 2),
+            "could not render JSON output",
+        )
+        .with_source(source)
+    })?;
+    rendered.push('\n');
+    Ok(rendered)
+}
+
+fn render_info(info: &wolfrs_registry::CrateInfo) -> String {
+    let rust_version = info.rust_version.as_deref().unwrap_or("unknown");
+    let links = info.links.as_deref().unwrap_or("-");
+    format!(
+        "crate: {}\nversion: {}\nversions: {}\nrust-version: {rust_version}\nyanked: {}\nlinks: {links}\n",
+        info.name, info.version, info.versions, info.yanked
+    )
+}
+
+fn render_search(results: &[wolfrs_registry::SearchResult]) -> String {
+    let mut output = String::new();
+    for result in results {
+        let description = result
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("");
+        output.push_str(&result.name);
+        output.push(' ');
+        output.push_str(&result.version);
+        if !description.is_empty() {
+            output.push_str(" - ");
+            output.push_str(description);
+        }
+        output.push('\n');
+    }
+    output
 }
 
 fn scaffold(

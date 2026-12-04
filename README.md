@@ -2,7 +2,7 @@
 
 > **Next-generation, security-first, Cargo-compatible Rust package manager, adaptive build orchestrator, and unified developer toolchain.**
 
-[![Status: Phase 2 Manifest & Configuration](https://img.shields.io/badge/status-phase%202%20manifest%20%26%20configuration-blue)](#project-status)
+[![Status: Phase 3 Registry Integration](https://img.shields.io/badge/status-phase%203%20registry%20integration-blue)](#project-status)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](#license)
 [![MSRV: 1.89.0+](https://img.shields.io/badge/MSRV-1.89.0%2B-orange)](#target-platforms--requirements)
 
@@ -10,8 +10,8 @@
 
 ## Project Status
 
-**WOLFRS is currently in Phase 2 (Manifest and Configuration Engine).**  
-The `wolfrs-core`, `wolfrs-diagnostics`, `wolfrs-cli`, `wolfrs-config`, and `wolfrs-manifest` crates now implement the shared error/exit-code contract, human and NDJSON diagnostics, hierarchical Cargo-compatible configuration with credential redaction, typed `Cargo.toml` parsing with comment-preserving `toml_edit` mutation, workspace discovery and inheritance, and working `wolfrs init`, `wolfrs new`, and `wolfrs config` commands. Commands that ship in later roadmap phases still parse cleanly and return a structured `WOLF-CLI-001` `NotImplemented` error; WOLFRS does not fake success. The complete engineering specifications, research report, roadmap, and mandatory agent/contributor rules live under [`analysis/`](./analysis/).
+**WOLFRS is currently in Phase 3 (Registry Integration).**  
+The `wolfrs-core`, `wolfrs-diagnostics`, `wolfrs-cli`, `wolfrs-config`, `wolfrs-manifest`, and `wolfrs-registry` crates now implement the shared error/exit-code contract, human and NDJSON diagnostics, hierarchical Cargo-compatible configuration with credential redaction, typed `Cargo.toml` parsing with comment-preserving `toml_edit` mutation, workspace discovery and inheritance, `wolfrs init`/`wolfrs new`/`wolfrs config`, and a replaceable `RegistryBackend` with a Cargo-compatible sparse HTTP client (`SparseHttpRegistry`) providing `config.json`, prefix routing, strict index parsing, `ETag`/`Last-Modified` conditional caching, `304`, offline read-only mode, HTTPS enforcement, `dl` template expansion, and `wolfrs info`/`wolfrs search`. Commands that ship in later roadmap phases still parse cleanly and return a structured `WOLF-CLI-001` `NotImplemented` error; WOLFRS does not fake success. The complete engineering specifications, research report, roadmap, and mandatory agent/contributor rules live under [`analysis/`](./analysis/).
 
 ---
 
@@ -114,7 +114,7 @@ Full command contracts are documented in [`analysis/feature.md`](./analysis/feat
 | Milestone | Scope | Status |
 | :--- | :--- | :--- |
 | **M0 — Specification** | Research baseline, 12-crate architecture, feature/CLI specs, engineering rules | **Complete** (`analysis/`) |
-| **M1 — MVP (`v0.1.0-alpha`)** | Phases 1–8: CLI, manifests, sparse registry, PubGrub v2/v3 resolver, downloader, CAS store, `Cargo.lock`, Stage 1 build | In progress (Phase 2 complete) |
+| **M1 — MVP (`v0.1.0-alpha`)** | Phases 1–8: CLI, manifests, sparse registry, PubGrub v2/v3 resolver, downloader, CAS store, `Cargo.lock`, Stage 1 build | In progress (Phase 3 complete) |
 | **M2 — Beta (`v0.5.0-beta`)** | Phases 9–12: `WolfPilot`, build cache foundation, RustSec `audit` + trust policies, `fmt`/`clippy`/`doc`/`doctor`/`analyze` | Planned |
 | **M3 — Production (`v1.0.0`)** | Phases 13–14: 5-platform parity, OS build sandboxing, Stage 3 native `rustc` backend, `self update`, signed releases, benchmarks | Planned |
 | **M4 — Future (`v1.x+`)** | Remote signed artifact cache, Sigstore/OIDC provenance, distributed execution workers | Research |
