@@ -150,7 +150,7 @@ pub fn resolve(
     )?;
     // Optional re-feed: discover which optional dependencies features enabled,
     // then re-solve including exactly those optional edges.
-    let optional_enabled = collect_optionals(snapshot, &first, &feature_requests);
+    let optional_enabled = collect_optionals(snapshot, &first, &feature_requests, kind);
     let selected = solve(
         snapshot,
         &requirements,
@@ -185,7 +185,12 @@ pub fn resolve(
             }
             if let Some(other) = snapshot.find(other_name, other_version) {
                 for dependency in &other.deps {
-                    if dep_name(dependency) == name {
+                    if dep_name(dependency) == name
+                        && feature_kind_allowed(
+                            DependencyKind::from_index(dependency.kind.as_deref()),
+                            kind,
+                        )
+                    {
                         request.features.extend(dependency.features.iter().cloned());
                         request.default_features =
                             request.default_features || dependency.default_features;
@@ -193,7 +198,6 @@ pub fn resolve(
                 }
             }
         }
-        let _ = kind; // feature-unification kind affects cross-package handling; local closure shared.
 
         let computed = compute_features(entry, &request);
         let mut dependencies = BTreeSet::new();
@@ -563,6 +567,7 @@ fn collect_optionals(
     snapshot: &Snapshot,
     selected: &BTreeMap<String, Version>,
     feature_requests: &BTreeMap<String, FeatureRequest>,
+    kind: crate::model::ResolverKind,
 ) -> BTreeMap<String, std::collections::BTreeSet<String>> {
     let mut optionals: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
     for (name, version) in selected {
@@ -577,7 +582,12 @@ fn collect_optionals(
             }
             if let Some(other) = snapshot.find(other_name, other_version) {
                 for dependency in &other.deps {
-                    if dep_name(dependency) == name {
+                    if dep_name(dependency) == name
+                        && feature_kind_allowed(
+                            DependencyKind::from_index(dependency.kind.as_deref()),
+                            kind,
+                        )
+                    {
                         request.features.extend(dependency.features.iter().cloned());
                         request.default_features =
                             request.default_features || dependency.default_features;
@@ -591,4 +601,18 @@ fn collect_optionals(
         }
     }
     optionals
+}
+
+/// Whether a dependency edge kind contributes to feature unification.
+///
+/// Cargo v1 shares features across `build`/`dev`; v2/v3 do not leak `build`
+/// dependency features into the normal dependency feature set.
+#[must_use]
+pub fn feature_kind_allowed(kind: DependencyKind, resolver: crate::model::ResolverKind) -> bool {
+    match resolver {
+        crate::model::ResolverKind::V1 => true,
+        crate::model::ResolverKind::V2 | crate::model::ResolverKind::V3 => {
+            !matches!(kind, DependencyKind::Build)
+        }
+    }
 }

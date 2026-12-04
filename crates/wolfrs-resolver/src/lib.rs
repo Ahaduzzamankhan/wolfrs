@@ -23,4 +23,4 @@ pub use feature::{ComputedFeatures, FeatureRequest, compute_features};
 pub use graph::DependencyGraph;
 pub use model::{DependencyKind, Resolution, ResolvedPackage, ResolverKind};
 pub use range::{SemverRange, parse_req, ranges_from_req};
-pub use resolve::{RootDependency, Snapshot, SnapshotProvider, pubgrub_select, resolve};
+pub use resolve::{RootDependency, Snapshot, SnapshotProvider, feature_kind_allowed, pubgrub_select, resolve};

@@ -221,3 +221,44 @@ fn optional_dependency_is_re_fed_and_re_solved() {
         with_extra.packages.keys()
     );
 }
+
+#[test]
+fn resolver_v1_shares_build_features_but_v2_does_not() {
+    let mut snapshot = Snapshot::new();
+    // `app` has a normal dep on `lib`, plus a build-dep on `lib` requesting `extra`.
+    snapshot.add(
+        "app",
+        vec![version(
+            "app",
+            "0.1.0",
+            vec![
+                dep("lib", "1"),
+                IndexDependency {
+                    name: "lib".to_owned(),
+                    req: "1".to_owned(),
+                    kind: Some("build".to_owned()),
+                    features: vec!["extra".to_owned()],
+                    ..Default::default()
+                },
+            ],
+        )],
+    );
+    let mut lib = version("lib", "1.0.0", vec![]);
+    let mut features = std::collections::BTreeMap::new();
+    features.insert("extra".to_owned(), vec![]);
+    lib.features = features;
+    snapshot.add("lib", vec![lib]);
+
+    let v1 = resolve(&snapshot, &[root("app", "0.1.0")], ResolverKind::V1).expect("v1");
+    let v2 = resolve(&snapshot, &[root("app", "0.1.0")], ResolverKind::V2).expect("v2");
+    assert!(
+        v1.packages["lib"].features.contains("extra"),
+        "v1 shares build features: {:?}",
+        v1.packages["lib"].features
+    );
+    assert!(
+        !v2.packages["lib"].features.contains("extra"),
+        "v2 does not leak build features: {:?}",
+        v2.packages["lib"].features
+    );
+}
