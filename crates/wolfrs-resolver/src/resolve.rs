@@ -635,7 +635,8 @@ pub fn feature_kind_allowed(kind: DependencyKind, resolver: crate::model::Resolv
     match resolver {
         crate::model::ResolverKind::V1 => true,
         crate::model::ResolverKind::V2 | crate::model::ResolverKind::V3 => {
-            !matches!(kind, DependencyKind::Build)
+            // Cargo v2/v3: no `build`-dep feature leakage and no `dev` sharing.
+            matches!(kind, DependencyKind::Normal)
         }
     }
 }
@@ -724,7 +725,11 @@ fn atom_matches(atom: &str, target: &wolfrs_core::TargetTriple) -> bool {
         "target_abi" => value == Some(env),
         "target_pointer_width" => value == Some(pointer_width(arch)),
         "target_endian" => value == Some("little"),
-        "feature" => false, // feature-conditioned targets are not re-fed here
+        "target_has_atomic" => {
+            value.is_some_and(|width| matches!(width, "8" | "16" | "32" | "64" | "ptr"))
+        }
+        "debug_assertions" => value.is_none() || value == Some("true"),
+        "feature" => value.is_some(), // `cfg(feature=...)`; caller applies feature filtering
         _ => false,
     }
 }
