@@ -101,7 +101,11 @@ fn include_dependency(
     );
     let target_ok = match &dependency.target {
         None => true,
-        Some(constraint) => target_matches(constraint, target),
+        Some(constraint) => target_matches_with_features(
+            constraint,
+            target,
+            &optional_enabled.get(package).cloned().unwrap_or_default(),
+        ),
     };
     if !kind_ok || !target_ok {
         return false;
@@ -656,13 +660,17 @@ pub fn target_matches(target_constraint: &str, target: &wolfrs_core::TargetTripl
         .and_then(|rest| rest.trim().strip_prefix('('))
         .and_then(|rest| rest.strip_suffix(')'))
     {
-        return eval_cfg(inner, target);
+        return eval_cfg(inner, target, &std::collections::BTreeSet::new());
     }
     // Literal target triple.
     constraint == target.as_str()
 }
 
-fn eval_cfg(expr: &str, target: &wolfrs_core::TargetTriple) -> bool {
+fn eval_cfg(
+    expr: &str,
+    target: &wolfrs_core::TargetTriple,
+    features: &std::collections::BTreeSet<String>,
+) -> bool {
     let expr = expr.trim();
     if expr.is_empty() {
         return true;
@@ -674,7 +682,7 @@ fn eval_cfg(expr: &str, target: &wolfrs_core::TargetTriple) -> bool {
     {
         return split_top_level(inner, ',')
             .iter()
-            .all(|part| eval_cfg(part, target));
+            .all(|part| eval_cfg(part, target, features));
     }
     if let Some(inner) = expr
         .strip_prefix("any")
@@ -683,19 +691,23 @@ fn eval_cfg(expr: &str, target: &wolfrs_core::TargetTriple) -> bool {
     {
         return split_top_level(inner, ',')
             .iter()
-            .any(|part| eval_cfg(part, target));
+            .any(|part| eval_cfg(part, target, features));
     }
     if let Some(inner) = expr
         .strip_prefix("not")
         .and_then(|rest| rest.trim().strip_prefix('('))
         .and_then(|rest| rest.strip_suffix(')'))
     {
-        return !eval_cfg(inner, target);
+        return !eval_cfg(inner, target, features);
     }
-    atom_matches(expr, target)
+    atom_matches(expr, target, features)
 }
 
-fn atom_matches(atom: &str, target: &wolfrs_core::TargetTriple) -> bool {
+fn atom_matches(
+    atom: &str,
+    target: &wolfrs_core::TargetTriple,
+    features: &std::collections::BTreeSet<String>,
+) -> bool {
     let atom = atom.trim();
     let (key, value) = match atom.split_once('=') {
         Some((key, value)) => (key.trim(), Some(value.trim().trim_matches('"'))),
@@ -729,7 +741,7 @@ fn atom_matches(atom: &str, target: &wolfrs_core::TargetTriple) -> bool {
             value.is_some_and(|width| matches!(width, "8" | "16" | "32" | "64" | "ptr"))
         }
         "debug_assertions" => value.is_none() || value == Some("true"),
-        "feature" => value.is_some(), // `cfg(feature=...)`; caller applies feature filtering
+        "feature" => value.is_some_and(|feature| features.contains(feature)), // `cfg(feature=...)` against enabled features
         _ => false,
     }
 }
@@ -768,4 +780,25 @@ fn split_top_level(text: &str, sep: char) -> Vec<String> {
         parts.push(current.trim().to_owned());
     }
     parts
+}
+
+/// `cfg(...)` matching with `cfg(feature=...)` checked against `features`.
+#[must_use]
+pub fn target_matches_with_features(
+    target_constraint: &str,
+    target: &wolfrs_core::TargetTriple,
+    features: &std::collections::BTreeSet<String>,
+) -> bool {
+    let constraint = target_constraint.trim();
+    if constraint.is_empty() {
+        return true;
+    }
+    if let Some(inner) = constraint
+        .strip_prefix("cfg")
+        .and_then(|rest| rest.trim().strip_prefix('('))
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return eval_cfg(inner, target, features);
+    }
+    constraint == target.as_str()
 }

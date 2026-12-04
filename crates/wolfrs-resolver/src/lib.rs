@@ -27,5 +27,5 @@ pub use model::{DependencyKind, Resolution, ResolvedPackage, ResolverKind};
 pub use range::{SemverRange, parse_req, ranges_from_req};
 pub use resolve::{
     RootDependency, Snapshot, SnapshotProvider, feature_kind_allowed, pubgrub_select, resolve,
-    resolve_with_target, target_matches,
+    resolve_with_target, target_matches, target_matches_with_features,
 };
