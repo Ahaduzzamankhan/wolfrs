@@ -1,37 +1,84 @@
-//! Download engine tests: backoff, SHA-256 rejection, dual-hash, single-flight.
+//! Download engine tests: backoff, dual-hash, single-flight, fault injection.
 
 #![allow(clippy::expect_used)]
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{Shutdown, TcpListener};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
-use wolfrs_download::{DownloadCoordinator, RetryPolicy};
+use wolfrs_download::{DownloadCoordinator, DownloadError, RetryPolicy};
 
-fn mock(body: &[u8]) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let body = body.to_vec();
-    let body_len = body.len();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            let mut buf = vec![0u8; 8192];
-            let _ = stream.read(&mut buf);
-            let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n"
-            );
-            let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(&body);
-            let _ = stream.flush();
-        }
-    });
-    format!("http://{addr}")
+/// Minimal HTTP/1.1 fault-injecting server. `respond` receives the 0-based
+/// request index and returns the raw response bytes.
+struct MockServer {
+    base_url: String,
+    requests: Arc<AtomicUsize>,
 }
 
-#[tokio::test]
-async fn backoff_and_retry_after_math() {
+impl MockServer {
+    fn new<F>(respond: F) -> Self
+    where
+        F: Fn(usize) -> Vec<u8> + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let index = counter.fetch_add(1, Ordering::SeqCst);
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let response = respond(index);
+                let _ = stream.write_all(&response);
+                let _ = stream.flush();
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        });
+        Self {
+            base_url: format!("http://{addr}"),
+            requests,
+        }
+    }
+
+    fn url(&self) -> String {
+        self.base_url.clone()
+    }
+
+    fn count(&self) -> usize {
+        self.requests.load(Ordering::SeqCst)
+    }
+}
+
+fn ok_response(body: &[u8]) -> Vec<u8> {
+    let mut response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    response.extend_from_slice(body);
+    response
+}
+
+fn status_response(status: &str, extra_headers: &str) -> Vec<u8> {
+    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n{extra_headers}Connection: close\r\n\r\n")
+        .into_bytes()
+}
+
+/// Headers announcing a body that is then truncated by closing the stream.
+fn truncated_response(declared: usize, partial: &[u8]) -> Vec<u8> {
+    let mut response =
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n")
+            .into_bytes();
+    response.extend_from_slice(partial);
+    response
+}
+
+#[test]
+fn backoff_and_retry_after_math() {
     let policy = RetryPolicy::default();
     assert!(policy.delay_for_attempt(0, 0) <= policy.max_delay);
     assert!(policy.delay_for_attempt(10, 1) <= policy.max_delay);
@@ -43,68 +90,358 @@ async fn backoff_and_retry_after_math() {
     assert_eq!(RetryPolicy::retry_after(None), None);
 }
 
+#[test]
+fn retry_after_http_date_is_parsed() {
+    let future = std::time::SystemTime::now() + Duration::from_secs(120);
+    let header = httpdate::fmt_http_date(future);
+    let parsed = RetryPolicy::retry_after(Some(&header));
+    assert!(parsed.is_some_and(|delay| delay.as_secs() >= 60 && delay.as_secs() <= 130));
+}
+
 #[tokio::test]
 async fn sha256_mismatch_is_rejected_and_part_removed() {
-    let url = mock(b"hello");
+    let server = MockServer::new(|_| ok_response(b"hello"));
     let directory = tempfile::tempdir().expect("tmp");
     let destination = directory.path().join("artifact.bin");
     let coordinator = DownloadCoordinator::with_defaults(4);
     let result = coordinator
-        .download(&url, &"0".repeat(64), &destination)
+        .download(&server.url(), &"0".repeat(64), &destination)
         .await;
     assert!(matches!(
         result,
-        Err(wolfrs_download::DownloadError::IntegrityMismatch { .. })
+        Err(DownloadError::IntegrityMismatch { .. })
     ));
+    assert!(!destination.exists());
+    assert!(!destination.with_file_name("artifact.bin.part").exists());
+}
+
+#[tokio::test]
+async fn single_corrupted_byte_is_never_committed() {
+    let good = b"wolfrs integrity payload";
+    let mut corrupted = good.to_vec();
+    corrupted[3] ^= 0xff;
+    let server = MockServer::new(move |_| ok_response(&corrupted));
+    let directory = tempfile::tempdir().expect("tmp");
+    let destination = directory.path().join("artifact.bin");
+    let coordinator = DownloadCoordinator::with_defaults(4);
+    let result = coordinator
+        .download(&server.url(), &sha256_hex(good), &destination)
+        .await;
+    assert!(matches!(
+        result,
+        Err(DownloadError::IntegrityMismatch { .. })
+    ));
+    assert!(!destination.exists());
     assert!(!destination.with_file_name("artifact.bin.part").exists());
 }
 
 #[tokio::test]
 async fn verified_download_streams_dual_hash() {
     let body = b"wolfrs download payload";
-    let url = mock(body);
+    let server = MockServer::new(|_| ok_response(body));
     let directory = tempfile::tempdir().expect("tmp");
     let destination = directory.path().join("artifact.bin");
     let sha = sha256_hex(body);
     let coordinator = DownloadCoordinator::with_defaults(4);
     let artifact = coordinator
-        .download(&url, &sha, &destination)
+        .download(&server.url(), &sha, &destination)
         .await
         .expect("download");
     assert!(artifact.path.exists());
     assert_eq!(artifact.size, body.len() as u64);
     assert_eq!(artifact.sha256, sha);
-    assert!(!artifact.blake3.is_empty());
+    assert_eq!(artifact.blake3, blake3_hex(body));
+    assert_eq!(coordinator.inflight_len().await, 0);
 }
 
 #[tokio::test]
-async fn concurrent_requests_share_one_flight() {
-    let body = b"same artifact";
-    let url = mock(body);
+async fn committed_artifact_is_reused_without_a_request() {
+    let body = b"already here";
+    let server = MockServer::new(|_| ok_response(body));
     let directory = tempfile::tempdir().expect("tmp");
-    let sha = sha256_hex(body);
+    let destination = directory.path().join("artifact.bin");
+    std::fs::write(&destination, body).expect("seed");
+    let coordinator = DownloadCoordinator::with_defaults(4);
+    let artifact = coordinator
+        .download(&server.url(), &sha256_hex(body), &destination)
+        .await
+        .expect("cache hit");
+    assert_eq!(artifact.size, body.len() as u64);
+    assert_eq!(server.count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fifty_concurrent_requests_trigger_one_get() {
+    let body = b"same artifact";
+    let server = MockServer::new(|_| {
+        // Hold the transfer briefly so the followers join the leader.
+        std::thread::sleep(Duration::from_millis(50));
+        ok_response(body)
+    });
+    let directory = tempfile::tempdir().expect("tmp");
+    let destination = Arc::new(directory.path().join("artifact.bin"));
     let coordinator = DownloadCoordinator::with_defaults(8);
-    let url = Arc::new(url);
-    let sha = Arc::new(sha);
-    let directory = Arc::new(directory);
+    let url = Arc::new(server.url());
+    let sha = Arc::new(sha256_hex(body));
+
     let mut handles = Vec::new();
-    for index in 0..8 {
+    for _ in 0..50 {
+        let coordinator = coordinator.clone();
         let url = url.clone();
         let sha = sha.clone();
-        let directory = directory.clone();
-        let coordinator = coordinator.clone();
-        let destination = directory.path().join(format!("artifact-{index}.bin"));
+        let destination = destination.clone();
         handles.push(tokio::spawn(async move {
             coordinator.download(&url, &sha, &destination).await
         }));
     }
-    let mut ok = 0;
     for handle in handles {
-        if handle.await.expect("join").is_ok() {
-            ok += 1;
-        }
+        handle.await.expect("join").expect("shared download");
     }
-    assert!(ok >= 1);
+    assert_eq!(
+        server.count(),
+        1,
+        "single-flight must issue exactly one GET"
+    );
+    assert_eq!(coordinator.inflight_len().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn followers_receive_their_own_destination() {
+    let body = b"fanned out";
+    let server = MockServer::new(|_| {
+        std::thread::sleep(Duration::from_millis(30));
+        ok_response(body)
+    });
+    let directory = tempfile::tempdir().expect("tmp");
+    let coordinator = DownloadCoordinator::with_defaults(8);
+    let url = Arc::new(server.url());
+    let sha = Arc::new(sha256_hex(body));
+    let root = Arc::new(directory.path().to_path_buf());
+
+    let mut handles = Vec::new();
+    for index in 0..8 {
+        let coordinator = coordinator.clone();
+        let url = url.clone();
+        let sha = sha.clone();
+        let root = root.clone();
+        handles.push(tokio::spawn(async move {
+            let destination = root.join(format!("artifact-{index}.bin"));
+            coordinator.download(&url, &sha, &destination).await
+        }));
+    }
+    for handle in handles {
+        handle.await.expect("join").expect("follower");
+    }
+    for index in 0..8 {
+        let path = root.join(format!("artifact-{index}.bin"));
+        assert_eq!(std::fs::read(path).expect("read"), body);
+    }
+    assert_eq!(server.count(), 1);
+}
+
+#[tokio::test]
+async fn rate_limited_transfer_retries_after_retry_after() {
+    let body = b"throttled";
+    let server = MockServer::new(move |index| {
+        if index == 0 {
+            status_response("429 Too Many Requests", "Retry-After: 0\r\n")
+        } else {
+            ok_response(body)
+        }
+    });
+    let directory = tempfile::tempdir().expect("tmp");
+    let destination = directory.path().join("artifact.bin");
+    let coordinator = DownloadCoordinator::with_defaults(2);
+    let artifact = coordinator
+        .download(&server.url(), &sha256_hex(body), &destination)
+        .await
+        .expect("retry after 429");
+    assert_eq!(artifact.size, body.len() as u64);
+    assert_eq!(server.count(), 2);
+}
+
+#[tokio::test]
+async fn server_error_is_retried() {
+    let body = b"recovered";
+    let server = MockServer::new(move |index| {
+        if index == 0 {
+            status_response("503 Service Unavailable", "")
+        } else {
+            ok_response(body)
+        }
+    });
+    let directory = tempfile::tempdir().expect("tmp");
+    let destination = directory.path().join("artifact.bin");
+    let coordinator = DownloadCoordinator::with_defaults(2);
+    coordinator
+        .download(&server.url(), &sha256_hex(body), &destination)
+        .await
+        .expect("retry after 503");
+    assert_eq!(server.count(), 2);
+}
+
+#[tokio::test]
+async fn truncated_stream_retries_then_fails_cleanly() {
+    let server = MockServer::new(|_| truncated_response(64, b"short"));
+    let directory = tempfile::tempdir().expect("tmp");
+    let destination = directory.path().join("artifact.bin");
+    let retry = RetryPolicy {
+        max_attempts: 2,
+        base_delay: Duration::from_millis(5),
+        max_delay: Duration::from_millis(20),
+    };
+    let coordinator = DownloadCoordinator::new(2, retry)
+        .with_max_content_length(1024)
+        .with_read_timeout(Duration::from_secs(2));
+    let result = coordinator
+        .download(&server.url(), &"a".repeat(64), &destination)
+        .await;
+    assert!(matches!(result, Err(DownloadError::Network { .. })));
+    assert_eq!(server.count(), 2);
+    assert!(!destination.exists());
+    assert!(!destination.with_file_name("artifact.bin.part").exists());
+}
+
+#[tokio::test]
+async fn stalled_stream_times_out_instead_of_hanging() {
+    let server = MockServer::new(|_| {
+        std::thread::sleep(Duration::from_secs(5));
+        truncated_response(1024, b"")
+    });
+    let directory = tempfile::tempdir().expect("tmp");
+    let destination = directory.path().join("artifact.bin");
+    let coordinator =
+        DownloadCoordinator::with_defaults(1).with_read_timeout(Duration::from_millis(150));
+    let started = Instant::now();
+    let result = coordinator
+        .download(&server.url(), &"b".repeat(64), &destination)
+        .await;
+    assert!(matches!(result, Err(DownloadError::Network { .. })));
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(!destination.with_file_name("artifact.bin.part").exists());
+}
+
+#[tokio::test]
+async fn oversized_content_length_is_rejected_and_part_removed() {
+    let server = MockServer::new(|_| truncated_response(99_999_999, b"X"));
+    let directory = tempfile::tempdir().expect("tmp");
+    let destination = directory.path().join("artifact.bin");
+    let coordinator = DownloadCoordinator::with_defaults(4).with_max_content_length(1024);
+    let result = coordinator
+        .download(&server.url(), &"0".repeat(64), &destination)
+        .await;
+    assert!(matches!(result, Err(DownloadError::Oversized { .. })));
+    assert!(!destination.with_file_name("artifact.bin.part").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancellation_removes_part_and_registration() {
+    // Stall mid-body so the future is genuinely cancelled while streaming.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut buffer = [0u8; 1024];
+            let _ = stream.read(&mut buffer);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\nx",
+            );
+            let _ = stream.flush();
+            std::thread::sleep(Duration::from_secs(3));
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    });
+    let directory = tempfile::tempdir().expect("tmp");
+    let destination = Arc::new(directory.path().join("artifact.bin"));
+    let part = destination.with_file_name("artifact.bin.part");
+    let coordinator = DownloadCoordinator::with_defaults(2);
+    let url = format!("http://{addr}");
+    let handle = {
+        let coordinator = coordinator.clone();
+        let destination = destination.clone();
+        tokio::spawn(async move {
+            coordinator
+                .download(&url, &"c".repeat(64), &destination)
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    handle.abort();
+    let _ = handle.await;
+
+    // Cleanup runs on drop without any explicit shutdown hook.
+    for _ in 0..20 {
+        if !part.exists() && coordinator.inflight_len().await == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!part.exists(), ".part must be removed on cancellation");
+    assert_eq!(coordinator.inflight_len().await, 0);
+    assert!(!destination.exists());
+}
+
+/// Benchmark harness: 100 distinct artifacts over a mock server.
+/// Run with `cargo test -p wolfrs-download --test download -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "benchmark harness"]
+async fn bench_hundred_artifact_download() {
+    const COUNT: usize = 100;
+    let server = MockServer::new(|index| {
+        ok_response(format!("artifact-{index}-payload").repeat(1024).as_bytes())
+    });
+    let directory = tempfile::tempdir().expect("tmp");
+    let coordinator = DownloadCoordinator::with_defaults(16);
+    let url = Arc::new(server.url());
+    let root = Arc::new(directory.path().to_path_buf());
+    let bodies: Vec<Vec<u8>> = (0..COUNT)
+        .map(|index| {
+            format!("artifact-{index}-payload")
+                .repeat(1024)
+                .into_bytes()
+        })
+        .collect();
+
+    let started = Instant::now();
+    let mut handles = Vec::new();
+    for (index, body) in bodies.iter().enumerate() {
+        let coordinator = coordinator.clone();
+        let url = url.clone();
+        let root = root.clone();
+        let sha = sha256_hex(body);
+        handles.push(tokio::spawn(async move {
+            let destination = root.join(format!("artifact-{index}.bin"));
+            coordinator.download(&url, &sha, &destination).await
+        }));
+    }
+    let mut bytes = 0u64;
+    for handle in handles {
+        bytes += handle.await.expect("join").expect("download").size;
+    }
+    let elapsed = started.elapsed();
+    let mib = bytes as f64 / (1024.0 * 1024.0);
+    println!(
+        "{COUNT} artifacts, {mib:.2} MiB in {elapsed:?} ({:.1} MiB/s, {} GETs)",
+        mib / elapsed.as_secs_f64(),
+        server.count()
+    );
+    assert_eq!(server.count(), COUNT, "one GET per distinct artifact");
+}
+
+#[tokio::test]
+async fn cleartext_non_loopback_transport_is_rejected() {
+    let directory = tempfile::tempdir().expect("tmp");
+    let destination = directory.path().join("artifact.bin");
+    let coordinator = DownloadCoordinator::with_defaults(1);
+    let result = coordinator
+        .download(
+            "http://example.com/crate.crate",
+            &"0".repeat(64),
+            &destination,
+        )
+        .await;
+    assert!(matches!(result, Err(DownloadError::Downgrade { .. })));
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -118,41 +455,6 @@ fn sha256_hex(data: &[u8]) -> String {
         .collect()
 }
 
-#[tokio::test]
-async fn retry_after_http_date_is_parsed() {
-    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(120);
-    let header = httpdate::fmt_http_date(future);
-    let parsed = wolfrs_download::RetryPolicy::retry_after(Some(&header));
-    assert!(parsed.is_some_and(|d| d.as_secs() >= 60 && d.as_secs() <= 130));
-}
-
-#[tokio::test]
-async fn oversized_content_length_is_rejected_and_part_removed() {
-    // Fault-injection: Content-Length exceeds configured limit.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            let mut buf = vec![0u8; 8192];
-            let _ = std::io::Read::read(&mut stream, &mut buf);
-            let _ = std::io::Write::write_all(
-                &mut stream,
-                b"HTTP/1.1 200 OK\r\nContent-Length: 99999999\r\nConnection: close\r\n\r\nX",
-            );
-        }
-    });
-    let url = format!("http://{addr}");
-    let directory = tempfile::tempdir().expect("tmp");
-    let destination = directory.path().join("artifact.bin");
-    let coordinator =
-        wolfrs_download::DownloadCoordinator::with_defaults(4).with_max_content_length(1024);
-    let result = coordinator
-        .download(&url, &"0".repeat(64), &destination)
-        .await;
-    assert!(matches!(
-        result,
-        Err(wolfrs_download::DownloadError::Oversized { .. })
-    ));
-    assert!(!destination.with_file_name("artifact.bin.part").exists());
+fn blake3_hex(data: &[u8]) -> String {
+    blake3::hash(data).to_hex().to_string()
 }

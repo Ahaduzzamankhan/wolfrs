@@ -74,8 +74,7 @@ pub async fn execute(cli: &Cli) -> Result<CommandOutput, WolfError> {
 }
 
 async fn execute_tree(global: &GlobalArgs, args: &TreeArgs) -> Result<CommandOutput, WolfError> {
-    // Offline/no-network: local workspace only; never hangs on registry prefetch.
-    let resolution = workspace_resolution(global)?;
+    let (resolution, note) = registry_resolution(global).await?;
     let graph = wolfrs_resolver::DependencyGraph::from_resolution(&resolution);
     let root = args
         .package
@@ -84,7 +83,7 @@ async fn execute_tree(global: &GlobalArgs, args: &TreeArgs) -> Result<CommandOut
         .unwrap_or_default();
     Ok(CommandOutput {
         stdout: graph.render_tree(&resolution, &root),
-        stderr: String::new(),
+        stderr: note.map(|text| format!("{text}\n")).unwrap_or_default(),
     })
 }
 
@@ -102,8 +101,7 @@ async fn execute_metadata(
         )
         .with_remediation("Use `--format-version 1`."));
     }
-    // Offline/no-network: local workspace only; never hangs on registry prefetch.
-    let resolution = workspace_resolution(global)?;
+    let (resolution, note) = registry_resolution(global).await?;
     let workspace_root = workspace_root(global)?.to_string_lossy().to_string();
     let target_directory = format!("{workspace_root}/target");
     let output =
@@ -112,7 +110,7 @@ async fn execute_metadata(
     rendered.shrink_to_fit();
     Ok(CommandOutput {
         stdout: rendered,
-        stderr: String::new(),
+        stderr: note.map(|text| format!("{text}\n")).unwrap_or_default(),
     })
 }
 
@@ -620,5 +618,200 @@ fn toml_to_json(value: &toml::Value) -> JsonValue {
                 .collect();
             JsonValue::Object(object)
         }
+    }
+}
+// Registry-resolved, offline-safe resolution (P4.1 + P4.2).
+//
+// Local members are always described without network access, so `--offline`
+// and `--frozen` never touch the network and never block. External packages
+// are prefetched into the resolver snapshot only when online, and a failed
+// fetch simply leaves that package absent. `pubgrub::resolve` then decides
+// whether the assembled snapshot has a complete solution; when it does not
+// (offline, unreachable registry, path/git dependencies) the local workspace
+// graph is returned instead so `tree`/`metadata` still answer.
+async fn registry_resolution(
+    global: &GlobalArgs,
+) -> Result<(wolfrs_resolver::Resolution, Option<&'static str>), WolfError> {
+    // Bound the prefetch so a pathological dependency graph cannot turn a
+    // read-only command into an unbounded crawl.
+    const PREFETCH_LIMIT: usize = 512;
+
+    let root = workspace_root(global)?;
+    let workspace =
+        wolfrs_manifest::Workspace::discover(&root, wolfrs_manifest::WorkspaceOptions::default())?;
+    let local = workspace_resolution(global)?;
+    if workspace.members.is_empty() {
+        return Ok((local, None));
+    }
+
+    let member_names: std::collections::BTreeSet<String> = workspace
+        .members
+        .iter()
+        .map(|member| member.package.name.as_str().to_owned())
+        .collect();
+
+    let mut snapshot = wolfrs_resolver::Snapshot::new();
+    let mut roots: Vec<wolfrs_resolver::RootDependency> = Vec::new();
+    // Local members have no registry archive, so no archive checksum applies.
+    let local_checksum = "0".repeat(64);
+
+    for member in &workspace.members {
+        let name = member.package.name.as_str().to_owned();
+        let mut deps = Vec::new();
+        for (dep_name, dependency) in &member.dependencies {
+            deps.push(to_index_dep(dep_name, dependency, None));
+        }
+        for (dep_name, dependency) in &member.build_dependencies {
+            deps.push(to_index_dep(dep_name, dependency, Some("build")));
+        }
+        for (dep_name, dependency) in &member.dev_dependencies {
+            deps.push(to_index_dep(dep_name, dependency, Some("dev")));
+        }
+        snapshot.add(
+            &name,
+            vec![wolfrs_registry::IndexVersion {
+                name: name.clone(),
+                vers: member.package.version.to_string(),
+                deps,
+                cksum: local_checksum.clone(),
+                features: std::collections::BTreeMap::new(),
+                features2: std::collections::BTreeMap::new(),
+                yanked: false,
+                links: member
+                    .manifest
+                    .package
+                    .as_ref()
+                    .and_then(|package| package.links.clone()),
+                rust_version: member.package.rust_version.clone(),
+                v: None,
+            }],
+        );
+        roots.push(wolfrs_resolver::RootDependency {
+            name: name.clone(),
+            package: None,
+            req: semver::VersionReq::STAR,
+            kind: wolfrs_resolver::DependencyKind::Normal,
+            optional: false,
+            default_features: true,
+            features: Vec::new(),
+        });
+    }
+
+    // The registry backend reads only its local index cache when the effective
+    // `net.offline` is set, so warm-cache resolution never opens a socket and
+    // `--offline` stays authoritative.
+    if let Ok(registry) = build_registry(global) {
+        // FEAT-RES-002: bounded speculative prefetch. The transitive closure is
+        // discovered wave by wave so independent index requests overlap while
+        // the total number of requests stays capped.
+        const PREFETCH_CONCURRENCY: usize = 8;
+        let mut queue: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for member in &workspace.members {
+            for dependency in member
+                .dependencies
+                .values()
+                .chain(member.build_dependencies.values())
+                .chain(member.dev_dependencies.values())
+            {
+                let actual = dependency.package_name().to_owned();
+                if !member_names.contains(&actual) {
+                    queue.insert(actual);
+                }
+            }
+        }
+        let mut seen = member_names.clone();
+        let mut fetched = 0usize;
+        while !queue.is_empty() && fetched < PREFETCH_LIMIT {
+            let batch: Vec<String> = queue.iter().take(PREFETCH_CONCURRENCY).cloned().collect();
+            for name in &batch {
+                queue.remove(name);
+                seen.insert(name.clone());
+                fetched += 1;
+            }
+            let mut tasks = tokio::task::JoinSet::new();
+            for name in batch {
+                let registry = registry.clone();
+                tasks.spawn(async move {
+                    let result = registry.fetch_crate_index(&name).await;
+                    (name, result)
+                });
+            }
+            while let Some(joined) = tasks.join_next().await {
+                let Ok((name, Ok(versions))) = joined else {
+                    continue;
+                };
+                for version in &versions {
+                    for dependency in &version.deps {
+                        if dependency.optional {
+                            continue;
+                        }
+                        let actual = dependency
+                            .package
+                            .clone()
+                            .unwrap_or_else(|| dependency.name.clone());
+                        if !member_names.contains(&actual) && !seen.contains(&actual) {
+                            queue.insert(actual);
+                        }
+                    }
+                }
+                snapshot.add(&name, versions);
+            }
+        }
+    }
+
+    // `pubgrub::resolve` is the solution authority: if the assembled snapshot
+    // cannot satisfy every requirement, the local graph is the honest answer.
+    let offline = global.offline || global.frozen;
+    let fallback = Some(if offline {
+        "note: resolving from the local workspace and warm index cache only"
+    } else {
+        "note: registry index incomplete; falling back to workspace-only resolution"
+    });
+    if wolfrs_resolver::pubgrub_select(&snapshot, &roots).is_err() {
+        return Ok((local, fallback));
+    }
+
+    let host = wolfrs_core::TargetTriple::host();
+    let msrv = workspace
+        .members
+        .iter()
+        .find(|member| member.path == workspace.root)
+        .and_then(|member| member.package.rust_version.as_deref())
+        .and_then(|text| semver::Version::parse(text).ok());
+    match wolfrs_resolver::resolve_with_msrv(
+        &snapshot,
+        &roots,
+        wolfrs_resolver::ResolverKind::V3,
+        &host,
+        msrv.as_ref(),
+    ) {
+        Ok(resolution) => Ok((resolution, None)),
+        Err(_) => Ok((local, fallback)),
+    }
+}
+
+fn to_index_dep(
+    name: &str,
+    dependency: &wolfrs_manifest::Dependency,
+    kind: Option<&str>,
+) -> wolfrs_registry::IndexDependency {
+    wolfrs_registry::IndexDependency {
+        name: name.to_owned(),
+        req: dependency
+            .version
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "*".to_owned()),
+        features: dependency.features.clone(),
+        optional: dependency.optional,
+        default_features: dependency.default_features,
+        target: None,
+        kind: kind.map(str::to_owned),
+        registry: dependency.registry.clone(),
+        package: dependency
+            .package
+            .as_ref()
+            .map(|name| name.as_str().to_owned()),
+        public: dependency.public,
     }
 }

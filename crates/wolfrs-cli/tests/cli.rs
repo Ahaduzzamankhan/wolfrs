@@ -465,3 +465,99 @@ fn info_and_search_query_a_local_sparse_registry() {
     assert_eq!(parsed[0]["name"], "demo");
     assert_eq!(parsed[0]["version"], "1.2.3");
 }
+
+#[test]
+fn tree_and_metadata_resolve_against_the_sparse_index() {
+    let base = spawn_registry_mock();
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let root = directory.path().join("app");
+    fs::create_dir_all(root.join("src")).expect("create src");
+    fs::write(root.join("src/lib.rs"), "").expect("write lib");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ndemo = \"1.2\"\n",
+    )
+    .expect("write manifest");
+    let home = tempfile::tempdir().expect("temp home");
+
+    let offline_args = [
+        "--config",
+        "registry.allow-insecure-local=true",
+        "--config",
+        "net.offline=true",
+    ];
+    let registry_args = ["--config", "registry.allow-insecure-local=true", "--config"];
+
+    // Online: the index supplies `demo 1.2.3`, so the tree is registry-resolved.
+    let mut command = wolfrs();
+    command
+        .arg("tree")
+        .args(registry_args)
+        .arg(format!("registry.index={base}/"))
+        .current_dir(&root)
+        .env("WOLFRS_HOME", home.path().join("wolfrs-home"))
+        .env("CARGO_HOME", home.path().join("cargo-home"))
+        .env("USERPROFILE", home.path())
+        .env("HOME", home.path());
+    let output = command.output().expect("tree should run");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout");
+    assert!(stdout.contains("app"), "tree: {stdout}");
+    assert!(stdout.contains("demo"), "tree: {stdout}");
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("note:"),
+        "unexpected fallback: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Offline: no index data is reachable, so the local graph is reported.
+    let mut command = wolfrs();
+    command
+        .arg("tree")
+        .args(offline_args)
+        .current_dir(&root)
+        .env("WOLFRS_HOME", home.path().join("wolfrs-home"))
+        .env("CARGO_HOME", home.path().join("cargo-home"))
+        .env("USERPROFILE", home.path())
+        .env("HOME", home.path());
+    let output = command.output().expect("offline tree should run");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8(output.stderr).expect("stderr");
+    assert!(stderr.contains("note:"), "stderr: {stderr}");
+
+    // Metadata carries the registry-resolved package version.
+    let mut command = wolfrs();
+    command
+        .arg("metadata")
+        .args(registry_args)
+        .arg(format!("registry.index={base}/"))
+        .current_dir(&root)
+        .env("WOLFRS_HOME", home.path().join("wolfrs-home"))
+        .env("CARGO_HOME", home.path().join("cargo-home"))
+        .env("USERPROFILE", home.path())
+        .env("HOME", home.path());
+    let output = command.output().expect("metadata should run");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("json metadata");
+    assert_eq!(parsed["version"], 1);
+    let packages = parsed["packages"].as_array().expect("packages");
+    assert!(
+        packages
+            .iter()
+            .any(|package| package["name"] == "demo" && package["version"] == "1.2.3"),
+        "metadata packages: {stdout}"
+    );
+}

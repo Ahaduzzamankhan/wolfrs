@@ -6,21 +6,30 @@
 //! `.part` file, authoritative SHA-256 verification, cancellation `.part`
 //! cleanup, HTTPS-to-HTTP downgrade rejection, and content-length / stream-size
 //! bounds.
+//!
+//! Single-flight semantics: concurrent calls with the same
+//! [`DownloadKey`] share one transfer. Followers wait on a `watch` channel that
+//! stores the leader's terminal outcome (committed path or failure reason), so
+//! a follower that arrives after completion still observes the result instead
+//! of waiting forever. Each follower yields the artifact at its own
+//! destination, copying the leader's verified file when the paths differ.
 
 pub mod error;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use reqwest::Client;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Semaphore, watch};
 
 pub use error::{DownloadError, INTEGRITY_MISMATCH, NETWORK, OVERSIZED};
+
+/// Read chunk size used when re-hashing a committed artifact.
+const HASH_CHUNK: usize = 64 * 1024;
 
 /// Retry policy.
 #[derive(Clone, Copy, Debug)]
@@ -102,6 +111,21 @@ pub struct DownloadKey {
     pub expected_sha256: String,
 }
 
+/// Terminal state shared with followers through a `watch` channel.
+#[derive(Clone, Debug)]
+enum SharedOutcome {
+    /// The leader is still transferring.
+    Running,
+    /// The leader finished; carries the committed path or a failure reason.
+    Done(Result<PathBuf, String>),
+}
+
+#[derive(Debug)]
+struct Inflight {
+    /// Terminal outcome for followers, including the leader's committed path.
+    outcome: watch::Sender<SharedOutcome>,
+}
+
 /// Bounded single-flight download coordinator.
 #[derive(Clone, Debug)]
 pub struct DownloadCoordinator {
@@ -110,27 +134,25 @@ pub struct DownloadCoordinator {
     inflight: Arc<Mutex<HashMap<DownloadKey, Arc<Inflight>>>>,
     retry: RetryPolicy,
     max_content_length: u64,
-}
-
-#[derive(Debug)]
-struct Inflight {
-    done: AtomicBool,
-    notify: tokio::sync::Notify,
-    /// watch channel signaling completion (watch-based single-flight).
-    done_tx: tokio::sync::watch::Sender<bool>,
+    read_timeout: Duration,
 }
 
 impl DownloadCoordinator {
     /// Creates a coordinator with `max_concurrency` simultaneous transfers.
     #[must_use]
     pub fn new(max_concurrency: usize, retry: RetryPolicy) -> Self {
-        let client = Client::builder().build().unwrap_or_else(|_| Client::new());
+        let client = Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .pool_idle_timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| Client::new());
         Self {
             client,
             semaphore: Arc::new(Semaphore::new(max_concurrency.max(1))),
             inflight: Arc::new(Mutex::new(HashMap::new())),
             retry,
             max_content_length: 512 * 1024 * 1024,
+            read_timeout: Duration::from_secs(60),
         }
     }
 
@@ -147,9 +169,25 @@ impl DownloadCoordinator {
         self
     }
 
+    /// Sets the per-read idle timeout; a stalled stream is retried, never hung.
+    #[must_use]
+    pub fn with_read_timeout(mut self, timeout: Duration) -> Self {
+        self.read_timeout = timeout;
+        self
+    }
+
     /// Number of currently in-flight downloads.
     pub async fn inflight_len(&self) -> usize {
-        self.inflight.lock().await.len()
+        self.lock_inflight().len()
+    }
+
+    fn lock_inflight(&self) -> MutexGuard<'_, HashMap<DownloadKey, Arc<Inflight>>> {
+        // A poisoned lock still guards a consistent map: recover it rather than
+        // panicking in production.
+        match self.inflight.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
     }
 
     /// Downloads `url`, verifying SHA-256 `expected_sha256`, streaming to `.part`
@@ -171,37 +209,45 @@ impl DownloadCoordinator {
             expected_sha256: expected_sha256.to_ascii_lowercase(),
         };
 
-        // Single-flight.
-        let (inflight, leader) = {
-            let mut map = self.inflight.lock().await;
+        // Cache hit: an already committed, verified artifact needs no transfer.
+        if destination.is_file()
+            && let Ok(artifact) = hash_committed(destination, expected_sha256).await
+        {
+            return Ok(artifact);
+        }
+
+        // Single-flight registration.
+        let (slot, leader) = {
+            let mut map = self.lock_inflight();
             if let Some(existing) = map.get(&key) {
                 (existing.clone(), false)
             } else {
-                let (done_tx, _done_rx) = tokio::sync::watch::channel(false);
-                let slot = Arc::new(Inflight {
-                    done: AtomicBool::new(false),
-                    notify: tokio::sync::Notify::new(),
-                    done_tx,
-                });
+                let (outcome, _receiver) = watch::channel(SharedOutcome::Running);
+                let slot = Arc::new(Inflight { outcome });
                 map.insert(key.clone(), slot.clone());
                 (slot, true)
             }
         };
 
         if !leader {
-            // watch-based single-flight: wait for leader's done_tx.
-            let mut done_rx = inflight.done_tx.subscribe();
-            let _ = done_rx.changed().await;
-            inflight.notify.notified().await;
-            return read_committed(destination, expected_sha256).await;
+            return follow(&slot, url, expected_sha256, destination).await;
         }
 
+        // Removing the entry on drop covers cancellation (the future being
+        // dropped) as well as normal completion, so followers never wait on a
+        // leader that will not report.
+        let _registration = Registration {
+            inflight: self.inflight.clone(),
+            key: key.clone(),
+            slot: slot.clone(),
+        };
+
         let result = self.do_download(url, &key, destination).await;
-        // Notify followers + clear.
-        inflight.done.store(true, Ordering::SeqCst);
-        let _ = inflight.done_tx.send(true);
-        inflight.notify.notify_waiters();
-        self.inflight.lock().await.remove(&key);
+        let outcome = match &result {
+            Ok(artifact) => Ok(artifact.path.clone()),
+            Err(error) => Err(error.to_string()),
+        };
+        let _ = slot.outcome.send_replace(SharedOutcome::Done(outcome));
         result
     }
 
@@ -229,6 +275,9 @@ impl DownloadCoordinator {
                 })?;
         }
         let part_path = part_path(destination);
+        // RAII cleanup: an error return, an early `?`, or a dropped future all
+        // unlink the partial file.
+        let guard = PartGuard::new(part_path.clone());
 
         let mut attempt = 0;
         loop {
@@ -237,20 +286,20 @@ impl DownloadCoordinator {
                 .await
             {
                 Ok(artifact) => {
-                    // Atomically commit.
                     tokio::fs::rename(&part_path, destination)
                         .await
                         .map_err(|source| DownloadError::Io {
                             path: destination.to_path_buf(),
                             source,
                         })?;
+                    guard.commit();
                     return Ok(DownloadArtifact {
                         path: destination.to_path_buf(),
                         ..artifact
                     });
                 }
                 Err(error) => {
-                    // Cancellation/corruption cleanup.
+                    // Cancellation/corruption cleanup before a possible retry.
                     let _ = tokio::fs::remove_file(&part_path).await;
                     attempt += 1;
                     if !error.retryable() || attempt >= self.retry.max_attempts {
@@ -270,16 +319,20 @@ impl DownloadCoordinator {
         expected_sha256: &str,
     ) -> Result<DownloadArtifact, DownloadError> {
         let _ = tokio::fs::remove_file(part_path).await;
-        let response =
-            self.client
-                .get(url)
-                .send()
-                .await
-                .map_err(|source| DownloadError::Network {
-                    url: url.to_owned(),
-                    reason: source.to_string(),
-                    retryable: true,
-                })?;
+        // Headers are bounded by the same idle budget as body reads so a peer
+        // that accepts the connection and never answers cannot stall the run.
+        let response = tokio::time::timeout(self.read_timeout, self.client.get(url).send())
+            .await
+            .map_err(|_| DownloadError::Network {
+                url: url.to_owned(),
+                reason: "timeout waiting for response headers".to_owned(),
+                retryable: true,
+            })?
+            .map_err(|source| DownloadError::Network {
+                url: url.to_owned(),
+                reason: source.to_string(),
+                retryable: true,
+            })?;
 
         let status = response.status();
         if !status.is_success() {
@@ -289,9 +342,9 @@ impl DownloadCoordinator {
                 response
                     .headers()
                     .get("retry-after")
-                    .and_then(|v| v.to_str().ok()),
+                    .and_then(|value| value.to_str().ok()),
             );
-            // 429: honor Retry-After if provided by re-sleeping here.
+            // 429: honor Retry-After before the caller applies its own backoff.
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS
                 && let Some(delay) = retry_after
             {
@@ -304,7 +357,7 @@ impl DownloadCoordinator {
             });
         }
 
-        // Reject HTTPS-to-HTTP downgrade on redirect target.
+        // Reject HTTPS-to-HTTP downgrade on the redirect target.
         let final_url = response.url().to_string();
         ensure_transport_allowed(&final_url)?;
         if url.starts_with("https://") && final_url.starts_with("http://") {
@@ -335,7 +388,15 @@ impl DownloadCoordinator {
 
         let mut stream = response.bytes_stream();
         use tokio_stream::StreamExt;
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let chunk = tokio::time::timeout(self.read_timeout, stream.next())
+                .await
+                .map_err(|_| DownloadError::Network {
+                    url: url.to_owned(),
+                    reason: "read timeout while streaming body".to_owned(),
+                    retryable: true,
+                })?;
+            let Some(chunk) = chunk else { break };
             let chunk = chunk.map_err(|source| DownloadError::Network {
                 url: url.to_owned(),
                 reason: source.to_string(),
@@ -363,12 +424,17 @@ impl DownloadCoordinator {
             path: part_path.to_path_buf(),
             source,
         })?;
+        // Durability before the rename makes the commit atomic across crashes.
+        file.sync_all().await.map_err(|source| DownloadError::Io {
+            path: part_path.to_path_buf(),
+            source,
+        })?;
         drop(file);
 
         let sha256_hex = hex(&sha256.finalize());
         let blake3_hex = blake3.finalize().to_hex().to_string();
 
-        // Authoritative SHA-256 verification; reject + delete `.part`.
+        // Authoritative SHA-256 verification; reject and let the caller unlink.
         if !sha256_hex.eq_ignore_ascii_case(expected_sha256) {
             return Err(DownloadError::IntegrityMismatch {
                 url: url.to_owned(),
@@ -386,14 +452,98 @@ impl DownloadCoordinator {
     }
 }
 
-/// RAII guard removing the .part file on drop unless commit.
+/// Removes the in-flight entry when the leader future ends, however it ends.
+#[derive(Debug)]
+struct Registration {
+    inflight: Arc<Mutex<HashMap<DownloadKey, Arc<Inflight>>>>,
+    key: DownloadKey,
+    slot: Arc<Inflight>,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut map = match self.inflight.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        // Only remove our own registration; a later leader may have replaced it.
+        if map
+            .get(&self.key)
+            .is_some_and(|existing| Arc::ptr_eq(existing, &self.slot))
+        {
+            map.remove(&self.key);
+        }
+    }
+}
+
+/// Waits for the leader's terminal outcome and materialises the follower's copy.
+async fn follow(
+    slot: &Inflight,
+    url: &str,
+    expected_sha256: &str,
+    destination: &Path,
+) -> Result<DownloadArtifact, DownloadError> {
+    let mut receiver = slot.outcome.subscribe();
+    loop {
+        let state = receiver.borrow_and_update().clone();
+        match state {
+            SharedOutcome::Running => {
+                receiver
+                    .changed()
+                    .await
+                    .map_err(|_| DownloadError::Network {
+                        url: url.to_owned(),
+                        reason: "shared download ended without a result".to_owned(),
+                        retryable: true,
+                    })?;
+            }
+            SharedOutcome::Done(Ok(committed)) => {
+                return materialise(&committed, destination, expected_sha256).await;
+            }
+            SharedOutcome::Done(Err(reason)) => {
+                return Err(DownloadError::Network {
+                    url: url.to_owned(),
+                    reason: format!("shared download failed: {reason}"),
+                    retryable: false,
+                });
+            }
+        }
+    }
+}
+
+/// Produces the follower's verified artifact, reusing the leader's file when the
+/// destinations differ.
+async fn materialise(
+    committed: &Path,
+    destination: &Path,
+    expected_sha256: &str,
+) -> Result<DownloadArtifact, DownloadError> {
+    if committed != destination {
+        if let Some(parent) = destination.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|source| DownloadError::Io {
+                    path: destination.to_path_buf(),
+                    source,
+                })?;
+        }
+        tokio::fs::copy(committed, destination)
+            .await
+            .map_err(|source| DownloadError::Io {
+                path: destination.to_path_buf(),
+                source,
+            })?;
+    }
+    hash_committed(destination, expected_sha256).await
+}
+
+/// RAII guard removing the `.part` file on drop unless committed.
 #[derive(Debug)]
 struct PartGuard {
     path: PathBuf,
     committed: bool,
 }
 
-#[allow(dead_code)]
 impl PartGuard {
     fn new(path: PathBuf) -> Self {
         Self {
@@ -401,9 +551,9 @@ impl PartGuard {
             committed: false,
         }
     }
-    fn commit(mut self) -> PathBuf {
+
+    fn commit(mut self) {
         self.committed = true;
-        self.path.clone()
     }
 }
 
@@ -426,7 +576,8 @@ fn part_path(destination: &Path) -> PathBuf {
 
 fn ensure_transport_allowed(url: &str) -> Result<(), DownloadError> {
     if url.starts_with("http://") {
-        // Only localhost test registries may use cleartext; downgrade rejected separately.
+        // Only loopback test registries may use cleartext; downgrades are
+        // rejected separately.
         let is_local = url.starts_with("http://127.0.0.1")
             || url.starts_with("http://localhost")
             || url.starts_with("http://[::1]");
@@ -439,33 +590,50 @@ fn ensure_transport_allowed(url: &str) -> Result<(), DownloadError> {
     Ok(())
 }
 
-async fn read_committed(
-    destination: &Path,
+/// Streams a committed file through both hashers and verifies SHA-256.
+async fn hash_committed(
+    path: &Path,
     expected_sha256: &str,
 ) -> Result<DownloadArtifact, DownloadError> {
-    // Follower path: wait leader; verify committed artifact.
-    let bytes = tokio::fs::read(destination)
+    let mut file = tokio::fs::File::open(path)
         .await
         .map_err(|source| DownloadError::Io {
-            path: destination.to_path_buf(),
+            path: path.to_path_buf(),
             source,
         })?;
     let mut sha256 = Sha256::new();
-    sha256.update(&bytes);
+    let mut blake3 = blake3::Hasher::new();
+    let mut size: u64 = 0;
+    let mut buffer = vec![0u8; HASH_CHUNK];
+    loop {
+        let read = tokio::io::AsyncReadExt::read(&mut file, &mut buffer)
+            .await
+            .map_err(|source| DownloadError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        if read == 0 {
+            break;
+        }
+        let chunk = &buffer[..read];
+        size += read as u64;
+        sha256.update(chunk);
+        blake3.update(chunk);
+    }
     let sha256_hex = hex(&sha256.finalize());
-    let blake3_hex = blake3::hash(&bytes).to_hex().to_string();
+    let blake3_hex = blake3.finalize().to_hex().to_string();
     if !sha256_hex.eq_ignore_ascii_case(expected_sha256) {
         return Err(DownloadError::IntegrityMismatch {
-            url: destination.to_string_lossy().to_string(),
+            url: path.to_string_lossy().into_owned(),
             expected: expected_sha256.to_owned(),
             actual: sha256_hex,
         });
     }
     Ok(DownloadArtifact {
-        path: destination.to_path_buf(),
+        path: path.to_path_buf(),
         sha256: sha256_hex,
         blake3: blake3_hex,
-        size: bytes.len() as u64,
+        size,
     })
 }
 
