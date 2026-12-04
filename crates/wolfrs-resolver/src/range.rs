@@ -12,23 +12,121 @@ use semver::{BuildMetadata, Comparator, Op, Prerelease, Version, VersionReq};
 
 /// Builds a canonical version set from a Cargo requirement.
 ///
-/// An empty requirement list (`*`) yields [`Ranges::full`]. Parsing must happen
-/// before calling this; see [`parse_req`].
+/// An empty requirement list (`*`) yields [`SemverRange::full`]. Parsing must
+/// happen before calling this; see [`parse_req`].
 #[must_use]
-pub fn ranges_from_req(req: &VersionReq) -> Ranges<Version> {
+pub fn ranges_from_req(req: &VersionReq) -> SemverRange {
     if req.comparators.is_empty() {
-        return Ranges::full();
+        return SemverRange::full();
     }
     let mut result = Ranges::full();
     for comparator in &req.comparators {
         result = result.intersection(&comparator_ranges(comparator));
     }
-    result
+    SemverRange::from_inner(result)
 }
 
 /// Parses a Cargo requirement and returns the canonical set, or a typed error.
-pub fn parse_req(text: &str) -> Result<Ranges<Version>, semver::Error> {
+pub fn parse_req(text: &str) -> Result<SemverRange, semver::Error> {
     Ok(ranges_from_req(&VersionReq::parse(text)?))
+}
+
+/// A canonical version-set newtype.
+///
+/// `pubgrub`'s `Ranges` is an implementation detail kept private inside
+/// `wolfrs-resolver`; this newtype implements [`pubgrub::VersionSet`] without
+/// exposing any `pubgrub` type across the public boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SemverRange {
+    inner: Ranges<Version>,
+}
+
+impl SemverRange {
+    /// Wraps a canonical `Ranges`.
+    #[must_use]
+    pub fn from_inner(inner: Ranges<Version>) -> Self {
+        Self { inner }
+    }
+
+    /// Empty set.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self::from_inner(Ranges::empty())
+    }
+
+    /// Full set.
+    #[must_use]
+    pub fn full() -> Self {
+        Self::from_inner(Ranges::full())
+    }
+
+    /// Singleton.
+    #[must_use]
+    pub fn singleton(version: Version) -> Self {
+        Self::from_inner(Ranges::singleton(version))
+    }
+
+    /// Whether `version` is in the set.
+    #[must_use]
+    pub fn contains(&self, version: &Version) -> bool {
+        self.inner.contains(version)
+    }
+
+    /// Intersection.
+    #[must_use]
+    pub fn intersection(&self, other: &Self) -> Self {
+        Self::from_inner(self.inner.intersection(&other.inner))
+    }
+
+    /// Union.
+    #[must_use]
+    pub fn union(&self, other: &Self) -> Self {
+        Self::from_inner(self.inner.union(&other.inner))
+    }
+
+    /// Complement.
+    #[must_use]
+    pub fn complement(&self) -> Self {
+        Self::from_inner(self.inner.complement())
+    }
+}
+
+impl std::fmt::Display for SemverRange {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.inner.fmt(formatter)
+    }
+}
+
+impl pubgrub::VersionSet for SemverRange {
+    type V = Version;
+
+    fn empty() -> Self {
+        Self::empty()
+    }
+
+    fn singleton(version: Version) -> Self {
+        Self::singleton(version)
+    }
+
+    fn complement(&self) -> Self {
+        Self::complement(self)
+    }
+
+    fn intersection(&self, other: &Self) -> Self {
+        Self::intersection(self, other)
+    }
+
+    fn contains(&self, version: &Version) -> bool {
+        Self::contains(self, version)
+    }
+
+    fn full() -> Self {
+        Self::full()
+    }
+
+    fn union(&self, other: &Self) -> Self {
+        Self::union(self, other)
+    }
 }
 
 fn comparator_ranges(comparator: &Comparator) -> Ranges<Version> {
@@ -124,7 +222,7 @@ fn version(major: u64, minor: u64, patch: u64, pre: &Prerelease) -> Version {
 mod tests {
     use super::*;
 
-    fn set(text: &str) -> Ranges<Version> {
+    fn set(text: &str) -> SemverRange {
         parse_req(text).expect("valid requirement")
     }
 

@@ -1,9 +1,9 @@
 //! Deterministic, Cargo-compatible dependency resolution.
 //!
 //! Phase 4, steps 1–2: this crate establishes the replaceable resolver boundary
-//! and a [`semver::VersionReq`] → canonical `pubgrub::Ranges` adapter. `pubgrub`
-//! (MPL-2.0) is isolated behind `wolfrs-resolver`; no `pubgrub` type leaks into
-//! any public API of any *other* crate.
+//! and a [`semver::VersionReq`] → canonical `SemverRange` adapter. `pubgrub`
+//! (MPL-2.0) is isolated behind `wolfrs-resolver`; no `pubgrub` type appears in
+//! any public API; `SemverRange` is the `wolfrs-resolver` boundary type.
 //!
 //! Resolution core, feature unification (Cargo v2/v3), `links` uniqueness,
 //! `petgraph` DAG, `wolfrs tree`, and `wolfrs metadata` build on this boundary.
@@ -22,5 +22,5 @@ pub use error::{
 pub use feature::{ComputedFeatures, FeatureRequest, compute_features};
 pub use graph::DependencyGraph;
 pub use model::{DependencyKind, Resolution, ResolvedPackage, ResolverKind};
-pub use range::{parse_req, ranges_from_req};
+pub use range::{SemverRange, parse_req, ranges_from_req};
 pub use resolve::{RootDependency, Snapshot, resolve};

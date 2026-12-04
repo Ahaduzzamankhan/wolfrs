@@ -50,7 +50,6 @@ impl Snapshot {
     }
 
     /// Finds a specific version.
-    #[must_use]
     pub fn find(&self, name: &str, version: &Version) -> Option<&IndexVersion> {
         self.versions(name)
             .iter()
@@ -334,4 +333,54 @@ fn prune(
         Some(version) => !constraints.iter().all(|req| req.matches(version)),
         None => true,
     });
+}
+
+impl Snapshot {
+    /// Asynchronously prefetches sparse index data for roots and transitive
+    /// dependencies (`FEAT-RES-002`).
+    ///
+    /// Non-optional normal/build dependencies are followed; optional packages
+    /// are fetched lazily by callers if needed. A registry error becomes
+    /// [`ResolveError::UnknownPackage`].
+    pub async fn from_registry<B: wolfrs_registry::RegistryBackend>(
+        backend: &B,
+        roots: &[RootDependency],
+    ) -> Result<Self, ResolveError> {
+        let mut snapshot = Snapshot::new();
+        let mut queue: Vec<String> = roots
+            .iter()
+            .map(|root| root.package_name().to_owned())
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut cursor = 0;
+
+        while cursor < queue.len() {
+            let name = queue[cursor].clone();
+            cursor += 1;
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let versions = backend.fetch_crate_index(&name).await.map_err(|source| {
+                ResolveError::UnknownPackage {
+                    name: format!("{name}: {source}"),
+                }
+            })?;
+            for version in &versions {
+                for dependency in &version.deps {
+                    if dependency.optional {
+                        continue;
+                    }
+                    if !matches!(
+                        DependencyKind::from_index(dependency.kind.as_deref()),
+                        DependencyKind::Normal | DependencyKind::Build
+                    ) {
+                        continue;
+                    }
+                    queue.push(dep_name(dependency).to_owned());
+                }
+            }
+            snapshot.add(&name, versions);
+        }
+        Ok(snapshot)
+    }
 }
