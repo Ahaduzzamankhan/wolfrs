@@ -393,6 +393,7 @@ struct PartGuard {
     committed: bool,
 }
 
+#[allow(dead_code)]
 impl PartGuard {
     fn new(path: PathBuf) -> Self {
         Self {
