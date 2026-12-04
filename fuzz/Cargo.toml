@@ -1,0 +1,22 @@
+[package]
+name = "wolfrs-store-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+wolfrs-store = { path = "../crates/wolfrs-store" }
+
+[[bin]]
+name = "extract"
+path = "fuzz_targets/extract.rs"
+test = false
+doc = false
+bench = false
+
+# Separate workspace so the fuzz crate never affects the main build.
+[workspace]

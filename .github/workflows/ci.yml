@@ -77,6 +77,8 @@ jobs:
         run: cargo nextest run --workspace
       - name: Run documentation tests
         run: cargo test --workspace --doc
+      - name: Run download benchmark harness
+        run: cargo bench -p wolfrs-download --bench download_bench
 
   release-build:
     name: Release build (x86_64-unknown-linux-gnu)

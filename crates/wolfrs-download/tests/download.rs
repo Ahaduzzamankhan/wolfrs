@@ -382,53 +382,6 @@ async fn cancellation_removes_part_and_registration() {
     assert!(!destination.exists());
 }
 
-/// Benchmark harness: 100 distinct artifacts over a mock server.
-/// Run with `cargo test -p wolfrs-download --test download -- --ignored --nocapture`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore = "benchmark harness"]
-async fn bench_hundred_artifact_download() {
-    const COUNT: usize = 100;
-    let server = MockServer::new(|index| {
-        ok_response(format!("artifact-{index}-payload").repeat(1024).as_bytes())
-    });
-    let directory = tempfile::tempdir().expect("tmp");
-    let coordinator = DownloadCoordinator::with_defaults(16);
-    let url = Arc::new(server.url());
-    let root = Arc::new(directory.path().to_path_buf());
-    let bodies: Vec<Vec<u8>> = (0..COUNT)
-        .map(|index| {
-            format!("artifact-{index}-payload")
-                .repeat(1024)
-                .into_bytes()
-        })
-        .collect();
-
-    let started = Instant::now();
-    let mut handles = Vec::new();
-    for (index, body) in bodies.iter().enumerate() {
-        let coordinator = coordinator.clone();
-        let url = url.clone();
-        let root = root.clone();
-        let sha = sha256_hex(body);
-        handles.push(tokio::spawn(async move {
-            let destination = root.join(format!("artifact-{index}.bin"));
-            coordinator.download(&url, &sha, &destination).await
-        }));
-    }
-    let mut bytes = 0u64;
-    for handle in handles {
-        bytes += handle.await.expect("join").expect("download").size;
-    }
-    let elapsed = started.elapsed();
-    let mib = bytes as f64 / (1024.0 * 1024.0);
-    println!(
-        "{COUNT} artifacts, {mib:.2} MiB in {elapsed:?} ({:.1} MiB/s, {} GETs)",
-        mib / elapsed.as_secs_f64(),
-        server.count()
-    );
-    assert_eq!(server.count(), COUNT, "one GET per distinct artifact");
-}
-
 #[tokio::test]
 async fn cleartext_non_loopback_transport_is_rejected() {
     let directory = tempfile::tempdir().expect("tmp");

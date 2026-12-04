@@ -23,6 +23,7 @@ WOLFRS (`wolfrs`) is a security-first, Cargo-compatible Rust package manager + a
 | `wolfrs-registry` | `RegistryBackend`, `SparseHttpRegistry`, sparse `config.json`, `crate_index_path`, `expand_dl_template`, `parse_index`, `parse_index_line`, `RegistryConfig`, `IndexVersion`, `IndexDependency`, `CrateInfo`, `SearchResult`, `IndexCache`, `ETag`, `304`, offline, `public`, `DEFAULT_SPARSE_URL`, `DEFAULT_API_BASE`, HTTPS |
 | `wolfrs-resolver` | `ResolverKind::{V1,V2,V3}`, `SemverRange` + `pubgrub::VersionSet`, `VersionReq→Ranges`, `pubgrub::resolve`, `SnapshotProvider`, `pubgrub_select`, `resolve`, `resolve_with_target`, `resolve_with_msrv`, `Snapshot::from_registry`, `compute_features`, `feature_kind_allowed`, `target_matches`, `target_matches_with_features`, `links`, `petgraph`, `DependencyGraph`, `wolfrs tree`, `wolfrs metadata`, `metadata::CargoMetadata`, `ResolveError`, `proptest` |
 | `wolfrs-download` | `DownloadCoordinator`, `Semaphore`, single-flight `watch` outcome, `RetryPolicy`, `Retry-After`, `retry_after`, jittered backoff, `429`, `5xx`, streaming dual SHA-256+BLAKE3, `.part`+`PartGuard`, `Registration` cleanup, committed-artifact reuse, `max_content_length`, header/read `with_read_timeout`, `Oversized`, `Downgrade`, `INTEGRITY_MISMATCH`, `NETWORK`, `OVERSIZED`, `CANCELLED`, `DOWNGRADE`, `IO`, `wolfrs-core`, `reqwest`+`rustls`+HTTP/2 native roots, `sha2`, `blake3`, `httpdate`, `tokio`, `tokio-stream` |
+| `wolfrs-store` | `Store`, `PackageId`, `StoredFile`, `Extraction`, `ExtractLimits`, `GcReport`, `VerifyReport`, BLAKE3 blob CAS (`blobs/blake3`), verified `archives/sha256`, SQLite WAL index (`packages`, `package_files`, `blobs.refcount`, `leases`), `cap-std` confined extraction, `std::fs::File::lock`, refcount GC, BLAKE3 scrubbing/quarantine, `cap-std`, `tar`, `flate2`, `rusqlite` (bundled), `blake3`, `sha2` |
 
 Dependency DAG: `wolfrs-core` → nothing; `wolfrs-config`/`wolfrs-manifest` → `wolfrs-core`; `wolfrs-registry` → `wolfrs-core`+`wolfrs-config`; `wolfrs-resolver` → `wolfrs-core`+`wolfrs-manifest`+`wolfrs-registry`; `wolfrs-download` → `wolfrs-core`; `wolfrs-cli` → all. No crate depends on `wolfrs-cli`. `pubgrub` (MPL-2.0) isolated inside `wolfrs-resolver`, types not exposed.
 
@@ -42,7 +43,7 @@ Dependency DAG: `wolfrs-core` → nothing; `wolfrs-config`/`wolfrs-manifest` →
 
 - `wolfrs build/check/run/test/add/remove/install/...` `NotImplemented`.
 - **Not** a Cargo replacement; `cargo metadata` schema **subset**; `Cargo.lock` subset; resolver not fully Cargo-exact; not production-ready.
-- No `wolfrs-store` (Phase 6), `wolfrs-security` (11), `wolfrs-build` (8), no `Cargo.lock` writing, no store-backed `FEAT-OFF-001`, no `wolfrs build`, no `cargo-fuzz`. Native TLS roots come from reqwest's `rustls-tls-native-roots` rather than a `rustls-platform-verifier` integration.
+- No `wolfrs-security` (11), `wolfrs-build` (8), `wolfrs-cache` (10), no `Cargo.lock` writing, no store-backed `FEAT-OFF-001`, no `wolfrs build`, no `wolfrs cache` CLI command (store GC/scrub APIs exist but are not wired to the CLI). A `cargo-fuzz` target exists under `fuzz/`; the roadmap's 10M-execution gate is not run in CI. Native TLS roots come from reqwest's `rustls-tls-native-roots` rather than a `rustls-platform-verifier` integration.
 - `cargo deny check` cannot run on local pinned `1.89` toolchain; CI installs `cargo-deny`. `cargo audit` runs locally.
 
 ## Build & quality
@@ -53,6 +54,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo check --workspace --all-targets
 cargo test --workspace --all-targets
 cargo test --workspace --doc
+cargo bench -p wolfrs-download --bench download_bench
 cargo deny check
 cargo audit
 ```
@@ -67,7 +69,7 @@ cargo audit
 
 ## Current state
 
-Phases 0–5 implemented to their roadmap scope: resolver (`pubgrub`, v2/v3 features, `links`, MSRV ordering, `tree`/`metadata`, offline warm-cache resolution) and download engine (single-flight with stored outcomes, cancellation-safe `.part` cleanup, timeouts, fault-injection suite, 100-artifact benchmark harness). Honest limits: `metadata` is a documented subset of `cargo metadata`, resolution is not yet differential-tested against Cargo on a reference corpus, and packaging/lockfile writing belong to later phases. `main`, `origin/main`, `HEAD` aligned. 5-platform CI + `release.yml`; community standards (`CONTRIBUTING`, `CODE_OF_CONDUCT`, `SECURITY`, `CHANGELOG`, `NOTICE`, `CODEOWNERS`, `.editorconfig`, `.gitattributes`, `rustfmt.toml`, `deny.toml`, `clippy.toml`).
+Phases 0–6 implemented to their roadmap scope: resolver (`pubgrub`, v2/v3 features, `links`, MSRV ordering, `tree`/`metadata`, offline warm-cache resolution), download engine (single-flight with stored outcomes, cancellation-safe `.part` cleanup, timeouts, fault-injection suite, `cargo bench` 100-artifact harness), and store (BLAKE3 CAS, verified archives, SQLite WAL index, `cap-std` extraction with symlink/hardlink/traversal/reserved-name/bomb rejection, per-package `File::lock`, refcount GC, BLAKE3 scrubbing, 10-process stress test, `fuzz/` extraction target). `wolfrs-cli/tests/differential.rs` compares `wolfrs tree`/`wolfrs metadata` package closure, edges and resolve root against real `cargo metadata` and `cargo tree` on a local-path workspace. Honest limits: `metadata` is a documented subset of `cargo metadata` (only the resolved graph is differential-tested; the 25-crate public corpus is not), the fuzz gate is not run in CI, store materialization belongs to Phase 7, and packaging/lockfile writing belong to later phases. `main`, `origin/main`, `HEAD` aligned. 5-platform CI + `release.yml`; community standards (`CONTRIBUTING`, `CODE_OF_CONDUCT`, `SECURITY`, `CHANGELOG`, `NOTICE`, `CODEOWNERS`, `.editorconfig`, `.gitattributes`, `rustfmt.toml`, `deny.toml`, `clippy.toml`).
 
 ## Docs
 
