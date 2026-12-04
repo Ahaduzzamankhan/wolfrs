@@ -93,12 +93,16 @@ fn include_dependency(
     dependency: &wolfrs_registry::IndexDependency,
     package: &str,
     optional_enabled: &BTreeMap<String, std::collections::BTreeSet<String>>,
+    target: &wolfrs_core::TargetTriple,
 ) -> bool {
     let kind_ok = matches!(
         DependencyKind::from_index(dependency.kind.as_deref()),
         DependencyKind::Normal | DependencyKind::Build
     );
-    let target_ok = dependency.target.is_none();
+    let target_ok = match &dependency.target {
+        None => true,
+        Some(constraint) => target_matches(constraint, target),
+    };
     if !kind_ok || !target_ok {
         return false;
     }
@@ -117,6 +121,16 @@ pub fn resolve(
     snapshot: &Snapshot,
     roots: &[RootDependency],
     kind: ResolverKind,
+) -> Result<Resolution, ResolveError> {
+    resolve_with_target(snapshot, roots, kind, &wolfrs_core::TargetTriple::host())
+}
+
+/// Resolves with an explicit target triple for `cfg(...)` filtering (slice 2c).
+pub fn resolve_with_target(
+    snapshot: &Snapshot,
+    roots: &[RootDependency],
+    kind: ResolverKind,
+    target: &wolfrs_core::TargetTriple,
 ) -> Result<Resolution, ResolveError> {
     let mut requirements: BTreeMap<String, Vec<VersionReq>> = BTreeMap::new();
     let mut feature_requests: BTreeMap<String, FeatureRequest> = BTreeMap::new();
@@ -147,6 +161,7 @@ pub fn resolve(
         &BTreeMap::new(),
         0,
         &BTreeMap::new(),
+        target,
     )?;
     // Optional re-feed: discover which optional dependencies features enabled,
     // then re-solve including exactly those optional edges.
@@ -157,6 +172,7 @@ pub fn resolve(
         &BTreeMap::new(),
         0,
         &optional_enabled,
+        target,
     )?;
 
     // `links` uniqueness.
@@ -246,6 +262,7 @@ fn solve(
     selected: &BTreeMap<String, Version>,
     depth: usize,
     optional_enabled: &BTreeMap<String, std::collections::BTreeSet<String>>,
+    target: &wolfrs_core::TargetTriple,
 ) -> Result<BTreeMap<String, Version>, ResolveError> {
     if depth > 10_000 {
         return Err(ResolveError::Limit {
@@ -289,7 +306,7 @@ fn solve(
             // Add this version's requirements.
             let mut ok = true;
             for dependency in &entry.deps {
-                if !include_dependency(dependency, &name, optional_enabled) {
+                if !include_dependency(dependency, &name, optional_enabled, target) {
                     continue;
                 }
                 let req_text = dependency.req.clone();
@@ -327,6 +344,7 @@ fn solve(
                 &next_selected,
                 depth + 1,
                 optional_enabled,
+                target,
             ) {
                 return Ok(result);
             }
@@ -509,7 +527,12 @@ impl pubgrub::DependencyProvider for SnapshotProvider<'_> {
                     name: package.clone(),
                 })?;
         for dependency in &entry.deps {
-            if !include_dependency(dependency, package, &BTreeMap::new()) {
+            if !include_dependency(
+                dependency,
+                package,
+                &BTreeMap::new(),
+                &wolfrs_core::TargetTriple::host(),
+            ) {
                 continue;
             }
             let req_text = dependency.req.clone();
@@ -615,4 +638,129 @@ pub fn feature_kind_allowed(kind: DependencyKind, resolver: crate::model::Resolv
             !matches!(kind, DependencyKind::Build)
         }
     }
+}
+
+/// Whether a registry `target` constraint applies to `target`.
+///
+/// Accepts `cfg(...)` expressions or a literal target triple. A `None` caller
+/// means no constraint. See [`resolve_with_target`].
+#[must_use]
+pub fn target_matches(target_constraint: &str, target: &wolfrs_core::TargetTriple) -> bool {
+    let constraint = target_constraint.trim();
+    if constraint.is_empty() {
+        return true;
+    }
+    if let Some(inner) = constraint
+        .strip_prefix("cfg")
+        .and_then(|rest| rest.trim().strip_prefix('('))
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return eval_cfg(inner, target);
+    }
+    // Literal target triple.
+    constraint == target.as_str()
+}
+
+fn eval_cfg(expr: &str, target: &wolfrs_core::TargetTriple) -> bool {
+    let expr = expr.trim();
+    if expr.is_empty() {
+        return true;
+    }
+    if let Some(inner) = expr
+        .strip_prefix("all")
+        .and_then(|rest| rest.trim().strip_prefix('('))
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return split_top_level(inner, ',')
+            .iter()
+            .all(|part| eval_cfg(part, target));
+    }
+    if let Some(inner) = expr
+        .strip_prefix("any")
+        .and_then(|rest| rest.trim().strip_prefix('('))
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return split_top_level(inner, ',')
+            .iter()
+            .any(|part| eval_cfg(part, target));
+    }
+    if let Some(inner) = expr
+        .strip_prefix("not")
+        .and_then(|rest| rest.trim().strip_prefix('('))
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return !eval_cfg(inner, target);
+    }
+    atom_matches(expr, target)
+}
+
+fn atom_matches(atom: &str, target: &wolfrs_core::TargetTriple) -> bool {
+    let atom = atom.trim();
+    let (key, value) = match atom.split_once('=') {
+        Some((key, value)) => (key.trim(), Some(value.trim().trim_matches('"'))),
+        None => (atom, None),
+    };
+    let triple = target.as_str();
+    let mut parts = triple.split('-');
+    let arch = parts.next().unwrap_or_default();
+    let vendor = parts.next().unwrap_or_default();
+    let os = parts.next().unwrap_or_default();
+    let env = parts.next().unwrap_or_default();
+    let target_os = match os {
+        "windows" => "windows",
+        "macos" | "ios" => "macos",
+        "" => "unknown",
+        other => other,
+    };
+    let unix = target_os != "windows" && target_os != "unknown";
+    match key {
+        "unix" => value.is_none() && unix,
+        "windows" => value.is_none() && target_os == "windows",
+        "target_os" => value == Some(target_os),
+        "target_family" => value == Some(if unix { "unix" } else { "windows" }),
+        "target_arch" => value == Some(arch),
+        "target_vendor" => value == Some(vendor),
+        "target_env" => value == Some(env),
+        "target_abi" => value == Some(env),
+        "target_pointer_width" => value == Some(pointer_width(arch)),
+        "target_endian" => value == Some("little"),
+        "feature" => false, // feature-conditioned targets are not re-fed here
+        _ => false,
+    }
+}
+
+fn pointer_width(arch: &str) -> &str {
+    match arch {
+        "x86_64" | "aarch64" | "s390x" | "riscv64" | "powerpc64" | "loongarch64" | "sparc64" => {
+            "64"
+        }
+        _ => "32",
+    }
+}
+
+fn split_top_level(text: &str, sep: char) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut current = String::new();
+    for character in text.chars() {
+        match character {
+            '(' => {
+                depth += 1;
+                current.push(character);
+            }
+            ')' => {
+                depth -= 1;
+                current.push(character);
+            }
+            c if c == sep && depth == 0 => {
+                parts.push(current.trim().to_owned());
+                current.clear();
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.trim().is_empty() {
+        parts.push(current.trim().to_owned());
+    }
+    parts
 }

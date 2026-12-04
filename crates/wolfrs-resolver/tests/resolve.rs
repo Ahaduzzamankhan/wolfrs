@@ -262,3 +262,69 @@ fn resolver_v1_shares_build_features_but_v2_does_not() {
         v2.packages["lib"].features
     );
 }
+
+#[test]
+fn target_cfg_filtering_2c() {
+    let mut snapshot = Snapshot::new();
+    snapshot.add(
+        "app",
+        vec![version(
+            "app",
+            "0.1.0",
+            vec![
+                dep("common", "1"),
+                IndexDependency {
+                    name: "winonly".to_owned(),
+                    req: "1".to_owned(),
+                    target: Some("cfg(windows)".to_owned()),
+                    ..Default::default()
+                },
+                IndexDependency {
+                    name: "unixonly".to_owned(),
+                    req: "1".to_owned(),
+                    target: Some("cfg(unix)".to_owned()),
+                    ..Default::default()
+                },
+                IndexDependency {
+                    name: "msvc".to_owned(),
+                    req: "1".to_owned(),
+                    target: Some("cfg(target_env=\"msvc\")".to_owned()),
+                    ..Default::default()
+                },
+            ],
+        )],
+    );
+    for name in ["common", "winonly", "unixonly", "msvc"] {
+        snapshot.add(name, vec![version(name, "1.0.0", vec![])]);
+    }
+
+    let target = wolfrs_core::TargetTriple::new("x86_64-pc-windows-msvc").expect("triple");
+    let r = wolfrs_resolver::resolve_with_target(
+        &snapshot,
+        &[root("app", "0.1.0")],
+        ResolverKind::V2,
+        &target,
+    )
+    .expect("resolve");
+    assert!(r.packages.contains_key("common"));
+    assert!(
+        r.packages.contains_key("winonly"),
+        "cfg(windows) on windows target"
+    );
+    assert!(
+        !r.packages.contains_key("unixonly"),
+        "cfg(unix) excluded on windows"
+    );
+    assert!(r.packages.contains_key("msvc"), "cfg(target_env=msvc)");
+
+    let linux = wolfrs_core::TargetTriple::new("x86_64-unknown-linux-gnu").expect("triple");
+    let r = wolfrs_resolver::resolve_with_target(
+        &snapshot,
+        &[root("app", "0.1.0")],
+        ResolverKind::V2,
+        &linux,
+    )
+    .expect("resolve");
+    assert!(r.packages.contains_key("unixonly"));
+    assert!(!r.packages.contains_key("winonly"));
+}
