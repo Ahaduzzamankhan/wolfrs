@@ -230,6 +230,8 @@ pub struct Dependency {
     pub default_features: bool,
     /// Explicitly requested features.
     pub features: Vec<String>,
+    /// Cargo `public = true` dependency.
+    pub public: bool,
 }
 
 impl Dependency {

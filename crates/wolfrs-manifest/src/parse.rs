@@ -436,6 +436,8 @@ struct RawDetailedDependency {
     default_features: bool,
     #[serde(default)]
     features: Vec<String>,
+    #[serde(default)]
+    public: bool,
 }
 
 #[derive(Deserialize)]
@@ -717,6 +719,7 @@ fn convert_dependency(name: String, raw: RawDependency) -> Result<Dependency, Ma
         optional: detailed.optional,
         default_features: detailed.default_features,
         features: detailed.features,
+        public: detailed.public,
     })
 }
 

@@ -85,6 +85,9 @@ pub struct IndexDependency {
     pub registry: Option<String>,
     /// Actual crate name when the dependency is renamed.
     pub package: Option<String>,
+    /// Cargo `public = true` dependency (not feature-unified as private).
+    #[serde(default)]
+    pub public: bool,
 }
 
 /// One version from a sparse index line.

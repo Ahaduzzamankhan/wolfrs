@@ -79,6 +79,8 @@ pub struct DependencyMeta {
     pub rename: Option<String>,
     /// Alternative registry.
     pub registry: Option<String>,
+    /// Cargo `public = true` dependency.
+    pub public: bool,
 }
 
 /// `resolve` object.

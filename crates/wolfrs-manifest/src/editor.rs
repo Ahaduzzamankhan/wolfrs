@@ -409,6 +409,7 @@ mod tests {
             optional: false,
             default_features: true,
             features: Vec::new(),
+            public: false,
         }
     }
 
