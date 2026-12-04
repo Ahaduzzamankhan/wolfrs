@@ -71,7 +71,11 @@ impl RetryPolicy {
         if let Ok(seconds) = value.parse::<u64>() {
             return Some(Duration::from_secs(seconds));
         }
-        // HTTP-date: conservatively return base if unparseable.
+        // HTTP-date (RFC 7231): `now + delta`.
+        if let Ok(date) = httpdate::parse_http_date(value) {
+            let now = std::time::SystemTime::now();
+            return date.duration_since(now).ok();
+        }
         None
     }
 }

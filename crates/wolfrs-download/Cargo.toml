@@ -13,6 +13,7 @@ async-trait.workspace = true
 blake3.workspace = true
 reqwest.workspace = true
 sha2.workspace = true
+httpdate.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
