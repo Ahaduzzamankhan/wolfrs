@@ -11,10 +11,11 @@ mod output;
 mod version;
 
 pub use cli::{
-    Cli, ColorMode, Command, GlobalArgs, MessageFormatArg, PassThroughArgs, ResourceProfile,
-    SelfCommand, StubArgs, TrustPolicyArg,
+    Cli, ColorMode, ConfigArgs, ConfigCommand, ConfigFormat, ConfigGetArgs, ConfigListArgs,
+    ConfigSetArgs, ConfigUnsetArgs, EditionArg, GlobalArgs, InitArgs, MessageFormatArg, NewArgs,
+    PassThroughArgs, ResourceProfile, ScaffoldArgs, SelfCommand, StubArgs, TrustPolicyArg, VcsArg,
 };
-pub use dispatch::execute;
+pub use dispatch::{CommandOutput, execute};
 
 use cli::Cli as ParsedCli;
 use wolfrs_core::ExitCode;
@@ -40,7 +41,18 @@ where
             let format: MessageFormat = parsed.global.message_format.into();
             let color = resolve_color(parsed.global.color, stderr_is_terminal);
             match execute(&parsed) {
-                Ok(()) => ExitCode::Success.as_u8(),
+                Ok(output) => {
+                    let written = output::write_and_flush(stdout, &output.stdout)
+                        .and_then(|()| output::write_and_flush(stderr, &output.stderr));
+                    match written {
+                        Ok(()) => ExitCode::Success.as_u8(),
+                        // A closed downstream pipe is ordinary termination.
+                        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                            ExitCode::Success.as_u8()
+                        }
+                        Err(_) => ExitCode::Cli.as_u8(),
+                    }
+                }
                 Err(error) => output::emit_error(&error, format, color, stdout, stderr),
             }
         }
@@ -66,9 +78,8 @@ pub fn version_string() -> &'static str {
 mod tests {
     use super::*;
 
-    const ALL_COMMANDS: &[&[&str]] = &[
-        &["init"],
-        &["new"],
+    /// Commands reserved for later roadmap phases.
+    const UNIMPLEMENTED_COMMANDS: &[&[&str]] = &[
         &["add"],
         &["remove"],
         &["install"],
@@ -91,7 +102,6 @@ mod tests {
         &["package"],
         &["audit"],
         &["metadata"],
-        &["config"],
         &["cache"],
         &["analyze"],
         &["doctor"],
@@ -118,8 +128,8 @@ mod tests {
     }
 
     #[test]
-    fn every_planned_command_parses_and_reports_not_implemented() {
-        for command in ALL_COMMANDS {
+    fn unimplemented_commands_report_not_implemented() {
+        for command in UNIMPLEMENTED_COMMANDS {
             let (code, stdout, stderr) = run_with(command);
             assert_eq!(code, ExitCode::Cli.as_u8(), "command: {command:?}");
             assert!(stdout.is_empty(), "command: {command:?}");
@@ -132,6 +142,57 @@ mod tests {
                 "command: {command:?} stderr: {stderr}"
             );
         }
+    }
+
+    #[test]
+    fn new_scaffolds_a_package_without_touching_the_current_directory() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory.path().join("hello");
+        let root_arg = root.to_str().expect("utf-8 path");
+        let (code, stdout, stderr) = run_with(&[
+            "new",
+            root_arg,
+            "--lib",
+            "--name",
+            "hello",
+            "--edition",
+            "2021",
+            "--vcs",
+            "none",
+        ]);
+        assert_eq!(code, ExitCode::Success.as_u8(), "stderr: {stderr}");
+        assert!(stdout.is_empty());
+        assert!(stderr.contains("created library package `hello`"));
+        assert!(root.join("Cargo.toml").is_file());
+        assert!(root.join("src/lib.rs").is_file());
+        let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("manifest");
+        assert!(manifest.contains("edition = \"2021\""));
+    }
+
+    #[test]
+    fn init_refuses_to_overwrite_an_existing_manifest() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        std::fs::write(directory.path().join("Cargo.toml"), "[package]\n").expect("write manifest");
+        let root_arg = directory.path().to_str().expect("utf-8 path");
+        let (code, stdout, _stderr) = run_with(&["init", root_arg, "--vcs", "none"]);
+        assert_eq!(code, ExitCode::Cli.as_u8());
+        assert!(stdout.is_empty());
+    }
+
+    #[test]
+    fn scaffold_json_mode_emits_a_single_status_event() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory.path().join("json-demo");
+        let root_arg = root.to_str().expect("utf-8 path");
+        let (code, stdout, stderr) =
+            run_with(&["--message-format", "json", "new", root_arg, "--vcs", "none"]);
+        assert_eq!(code, ExitCode::Success.as_u8());
+        assert!(stderr.is_empty());
+        let event: serde_json::Value =
+            serde_json::from_str(stdout.trim_end()).expect("valid json event");
+        assert_eq!(event["type"], "status");
+        assert_eq!(event["package"], "json-demo");
+        assert_eq!(event["kind"], "binary");
     }
 
     #[test]

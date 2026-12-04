@@ -84,6 +84,39 @@ pub enum IdError {
     },
 }
 
+/// A validated crates.io-compatible package name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PackageName(String);
+
+impl PackageName {
+    /// Validates and creates a package name.
+    pub fn new(name: impl Into<String>) -> Result<Self, IdError> {
+        let name = name.into();
+        validate_package_name(&name)?;
+        Ok(Self(name))
+    }
+
+    /// Returns the package name as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PackageName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl FromStr for PackageName {
+    type Err = IdError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
 /// Canonical identity of a package: name, version, and source.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PackageId {
@@ -438,6 +471,14 @@ mod tests {
             PackageId::crates_io("a".repeat(65), version("1.0.0")),
             Err(IdError::PackageNameTooLong { .. })
         ));
+    }
+
+    #[test]
+    fn package_name_newtype_shares_validation() {
+        let name = PackageName::new("serde-json").expect("valid package name");
+        assert_eq!(name.as_str(), "serde-json");
+        assert_eq!(name.to_string(), "serde-json");
+        assert!(PackageName::new("bad name").is_err());
     }
 
     #[test]

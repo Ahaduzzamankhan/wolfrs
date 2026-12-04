@@ -146,6 +146,216 @@ pub struct StubArgs {
     pub args: Vec<String>,
 }
 
+/// Rust edition accepted by project scaffolding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum EditionArg {
+    /// Rust 2021 edition.
+    #[value(name = "2021")]
+    E2021,
+    /// Rust 2024 edition.
+    #[default]
+    #[value(name = "2024")]
+    E2024,
+}
+
+impl From<EditionArg> for wolfrs_manifest::Edition {
+    fn from(value: EditionArg) -> Self {
+        match value {
+            EditionArg::E2021 => Self::E2021,
+            EditionArg::E2024 => Self::E2024,
+        }
+    }
+}
+
+/// Version-control policy accepted by project scaffolding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum VcsArg {
+    /// Initialize a Git repository.
+    #[default]
+    Git,
+    /// Skip version control.
+    None,
+}
+
+impl From<VcsArg> for wolfrs_manifest::Vcs {
+    fn from(value: VcsArg) -> Self {
+        match value {
+            VcsArg::Git => Self::Git,
+            VcsArg::None => Self::None,
+        }
+    }
+}
+
+/// Options shared by `wolfrs init` and `wolfrs new`.
+#[derive(Debug, Args)]
+pub struct ScaffoldArgs {
+    /// Generate a binary package (the default).
+    #[arg(long, conflicts_with = "lib")]
+    pub bin: bool,
+
+    /// Generate a library package.
+    #[arg(long)]
+    pub lib: bool,
+
+    /// Override the package name inferred from the directory.
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+
+    /// Rust edition written to the generated manifest.
+    #[arg(long, value_enum, default_value_t = EditionArg::E2024)]
+    pub edition: EditionArg,
+
+    /// Version-control initialization policy.
+    #[arg(long, value_enum, default_value_t = VcsArg::Git)]
+    pub vcs: VcsArg,
+}
+
+impl ScaffoldArgs {
+    /// Returns the selected package kind, defaulting to a binary target.
+    #[must_use]
+    pub fn kind(&self) -> wolfrs_manifest::PackageKind {
+        if self.lib {
+            wolfrs_manifest::PackageKind::Lib
+        } else {
+            wolfrs_manifest::PackageKind::Bin
+        }
+    }
+
+    /// Converts CLI arguments into library scaffolding options.
+    #[must_use]
+    pub fn options(&self) -> wolfrs_manifest::ScaffoldOptions {
+        let mut options = wolfrs_manifest::ScaffoldOptions::new()
+            .with_kind(self.kind())
+            .with_edition(self.edition.into())
+            .with_vcs(self.vcs.into());
+        if let Some(name) = &self.name {
+            options = options.with_name(name.clone());
+        }
+        options
+    }
+}
+
+/// Arguments for `wolfrs init`.
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// Directory to initialize (defaults to the current directory).
+    #[arg(value_name = "PATH", default_value = ".")]
+    pub path: PathBuf,
+    /// Scaffolding options.
+    #[command(flatten)]
+    pub scaffold: ScaffoldArgs,
+}
+
+impl InitArgs {
+    /// Returns library scaffolding options, omitting an inferred name when unset.
+    #[must_use]
+    pub fn options(&self) -> wolfrs_manifest::ScaffoldOptions {
+        self.scaffold.options()
+    }
+}
+
+/// Arguments for `wolfrs new`.
+#[derive(Debug, Args)]
+pub struct NewArgs {
+    /// New package directory.
+    #[arg(value_name = "PATH")]
+    pub path: PathBuf,
+    /// Scaffolding options.
+    #[command(flatten)]
+    pub scaffold: ScaffoldArgs,
+}
+
+impl NewArgs {
+    /// Returns library scaffolding options, omitting an inferred name when unset.
+    #[must_use]
+    pub fn options(&self) -> wolfrs_manifest::ScaffoldOptions {
+        self.scaffold.options()
+    }
+}
+
+/// Output format for configuration data.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum ConfigFormat {
+    /// TOML assignments.
+    #[default]
+    Toml,
+    /// JSON objects.
+    Json,
+}
+
+/// Arguments for `wolfrs config`.
+#[derive(Debug, Args)]
+pub struct ConfigArgs {
+    /// Format used by `get` and `list`.
+    #[arg(long, value_enum, default_value_t = ConfigFormat::Toml, global = true)]
+    pub format: ConfigFormat,
+
+    /// Annotate values with the layer that supplied them.
+    #[arg(long, global = true)]
+    pub show_origin: bool,
+
+    /// Print credential values instead of `[REDACTED]`.
+    #[arg(long, global = true)]
+    pub show_secrets: bool,
+
+    /// Configuration action.
+    #[command(subcommand)]
+    pub command: ConfigCommand,
+}
+
+/// Configuration subcommands.
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print one effective configuration value.
+    Get(ConfigGetArgs),
+    /// Print every effective configuration value.
+    List(ConfigListArgs),
+    /// Set a value in a configuration file.
+    Set(ConfigSetArgs),
+    /// Remove a value from a configuration file.
+    Unset(ConfigUnsetArgs),
+}
+
+/// Arguments for `wolfrs config get`.
+#[derive(Debug, Args)]
+pub struct ConfigGetArgs {
+    /// Dotted configuration key.
+    #[arg(value_name = "KEY")]
+    pub key: String,
+}
+
+/// Arguments for `wolfrs config list`.
+#[derive(Debug, Default, Args)]
+pub struct ConfigListArgs {}
+
+/// Arguments for `wolfrs config set`.
+#[derive(Debug, Args)]
+pub struct ConfigSetArgs {
+    /// Dotted configuration key.
+    #[arg(value_name = "KEY")]
+    pub key: String,
+    /// TOML value or plain string.
+    #[arg(value_name = "VALUE")]
+    pub value: String,
+    /// Write to `$WOLFRS_HOME/config.toml` instead of the project file.
+    #[arg(long)]
+    pub global: bool,
+    /// Permit replacing a credential value through the command line.
+    #[arg(long)]
+    pub force: bool,
+}
+
+/// Arguments for `wolfrs config unset`.
+#[derive(Debug, Args)]
+pub struct ConfigUnsetArgs {
+    /// Dotted configuration key.
+    #[arg(value_name = "KEY")]
+    pub key: String,
+    /// Remove from `$WOLFRS_HOME/config.toml` instead of the project file.
+    #[arg(long)]
+    pub global: bool,
+}
+
 /// Arguments after `--` forwarded to an underlying tool or test binary.
 #[derive(Debug, Default, Args)]
 pub struct PassThroughArgs {
@@ -158,9 +368,9 @@ pub struct PassThroughArgs {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Create a package in an existing directory.
-    Init(StubArgs),
+    Init(InitArgs),
     /// Create a new package directory.
-    New(StubArgs),
+    New(NewArgs),
     /// Add dependencies to the manifest.
     Add(StubArgs),
     /// Remove dependencies from the manifest.
@@ -206,7 +416,7 @@ pub enum Command {
     /// Emit machine-readable workspace metadata.
     Metadata(StubArgs),
     /// Inspect or override configuration.
-    Config(StubArgs),
+    Config(ConfigArgs),
     /// Inspect or maintain the package and artifact caches.
     Cache(StubArgs),
     /// Analyze build bottlenecks and resource usage.
@@ -215,7 +425,7 @@ pub enum Command {
     Doctor(StubArgs),
     /// Manage the WOLFRS installation.
     #[command(name = "self")]
-    SelfCommand(SelfArgs),
+    SelfTool(SelfArgs),
 }
 
 impl Command {
@@ -251,7 +461,7 @@ impl Command {
             Self::Cache(_) => "wolfrs cache",
             Self::Analyze(_) => "wolfrs analyze",
             Self::Doctor(_) => "wolfrs doctor",
-            Self::SelfCommand(command) => command.command.label(),
+            Self::SelfTool(command) => command.command.label(),
         }
     }
 }

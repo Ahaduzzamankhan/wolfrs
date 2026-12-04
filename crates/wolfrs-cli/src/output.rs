@@ -65,7 +65,10 @@ pub(crate) fn emit_error(
     }
 }
 
-fn write_and_flush(writer: &mut dyn Write, text: &str) -> io::Result<()> {
+pub(crate) fn write_and_flush(writer: &mut dyn Write, text: &str) -> io::Result<()> {
+    if text.is_empty() {
+        return Ok(());
+    }
     writer.write_all(text.as_bytes())?;
     writer.flush()
 }

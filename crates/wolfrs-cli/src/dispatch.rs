@@ -1,13 +1,416 @@
 //! Command dispatch.
 
-use wolfrs_core::WolfError;
+use std::path::{Path, PathBuf};
 
-use crate::cli::Cli;
+use serde_json::{Map, Value as JsonValue, json};
+use wolfrs_config::{
+    CONFIG_IO, Config, ConfigError, ConfigLoader, ResourceProfile as ConfigResourceProfile,
+    TrustPolicy as ConfigTrustPolicy, parse_value, project_config_path, remove_value,
+    render_toml_value, set_value,
+};
+use wolfrs_core::{REDACTED, WolfError, is_sensitive_key};
+use wolfrs_diagnostics::{MessageFormat, SCHEMA_VERSION};
+use wolfrs_manifest::{
+    ScaffoldOptions, ScaffoldResult, find_project_root, init as scaffold_init, new as scaffold_new,
+};
+
+use crate::cli::{
+    Cli, Command, ConfigArgs, ConfigCommand, ConfigFormat, GlobalArgs, ResourceProfile,
+    TrustPolicyArg,
+};
+
+/// Text produced by a completed command.
+///
+/// Dispatch never writes to process streams directly. It returns the exact
+/// stdout/stderr text so the process boundary can handle broken pipes and tests
+/// can inspect both streams without global terminal state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandOutput {
+    /// Command data or NDJSON success events.
+    pub stdout: String,
+    /// Human-oriented status messages.
+    pub stderr: String,
+}
+
+impl CommandOutput {
+    fn status(message: &str, format: MessageFormat) -> Self {
+        match format {
+            MessageFormat::Human => Self {
+                stdout: String::new(),
+                stderr: format!("{message}\n"),
+            },
+            MessageFormat::Json => Self {
+                stdout: format!(
+                    "{}\n",
+                    json!({
+                        "schema_version": SCHEMA_VERSION,
+                        "type": "status",
+                        "message": message,
+                    })
+                ),
+                stderr: String::new(),
+            },
+        }
+    }
+}
 
 /// Dispatches a parsed invocation.
 ///
-/// Phase 1 intentionally has no completed subcommands. Every command returns an
-/// explicit [`WolfError::not_implemented`] error rather than faking success.
-pub fn execute(cli: &Cli) -> Result<(), WolfError> {
-    Err(WolfError::not_implemented(cli.command.label()))
+/// Commands scheduled for later roadmap phases return an explicit
+/// [`WolfError::not_implemented`] error rather than faking success.
+pub fn execute(cli: &Cli) -> Result<CommandOutput, WolfError> {
+    match &cli.command {
+        Command::Init(args) => scaffold(&cli.global, &args.path, args.options(), "wolfrs init"),
+        Command::New(args) => scaffold(&cli.global, &args.path, args.options(), "wolfrs new"),
+        Command::Config(args) => execute_config(&cli.global, args),
+        command => Err(WolfError::not_implemented(command.label())),
+    }
+}
+
+fn scaffold(
+    global: &GlobalArgs,
+    destination: &Path,
+    options: ScaffoldOptions,
+    label: &str,
+) -> Result<CommandOutput, WolfError> {
+    let result = if label == "wolfrs init" {
+        scaffold_init(destination, &options)
+    } else {
+        scaffold_new(destination, &options)
+    }?;
+    if global.quiet {
+        return Ok(CommandOutput::default());
+    }
+    let message = scaffold_message(label, &result);
+    let mut output = CommandOutput::status(&message, global.message_format.into());
+    if global.message_format == crate::cli::MessageFormatArg::Json {
+        output.stdout = format!(
+            "{}\n",
+            json!({
+                "schema_version": SCHEMA_VERSION,
+                "type": "status",
+                "command": label,
+                "message": message,
+                "package": result.name(),
+                "kind": result.kind.as_str(),
+                "path": result.root.to_string_lossy(),
+                "manifest_path": result.manifest_path.to_string_lossy(),
+                "source_path": result.source_path.to_string_lossy(),
+                "git_initialized": result.git_initialized,
+            })
+        );
+    }
+    Ok(output)
+}
+
+fn scaffold_message(label: &str, result: &ScaffoldResult) -> String {
+    let vcs = if result.git_initialized {
+        " and initialized Git"
+    } else {
+        ""
+    };
+    format!(
+        "{label}: created {} package `{}` at `{}`{vcs}",
+        result.kind.as_str(),
+        result.name(),
+        result.root.display()
+    )
+}
+
+fn execute_config(global: &GlobalArgs, args: &ConfigArgs) -> Result<CommandOutput, WolfError> {
+    match &args.command {
+        ConfigCommand::Get(get) => config_get(global, args, &get.key),
+        ConfigCommand::List(_) => config_list(global, args),
+        ConfigCommand::Set(set) => config_set(global, args, set),
+        ConfigCommand::Unset(unset) => config_unset(global, args, unset),
+    }
+}
+
+fn config_get(
+    global: &GlobalArgs,
+    args: &ConfigArgs,
+    key: &str,
+) -> Result<CommandOutput, WolfError> {
+    let config = load_config(global)?;
+    let entry = config.require(key)?;
+    let value = visible_value(key, &entry.value, args.show_secrets);
+    let origin = args.show_origin.then(|| entry.origin.to_string());
+
+    let text = match args.format {
+        ConfigFormat::Toml => {
+            let mut line = format!("{key} = {}", render_toml_value(&value));
+            if let Some(origin) = &origin {
+                line.push_str(" # ");
+                line.push_str(origin);
+            }
+            format!("{line}\n")
+        }
+        ConfigFormat::Json => {
+            let mut object = Map::new();
+            object.insert("key".to_owned(), JsonValue::String(key.to_owned()));
+            object.insert("value".to_owned(), toml_to_json(&value));
+            if let Some(origin) = origin {
+                object.insert("origin".to_owned(), JsonValue::String(origin));
+            }
+            format!("{}\n", JsonValue::Object(object))
+        }
+    };
+
+    Ok(CommandOutput {
+        stdout: text,
+        stderr: String::new(),
+    })
+}
+
+fn config_list(global: &GlobalArgs, args: &ConfigArgs) -> Result<CommandOutput, WolfError> {
+    let config = load_config(global)?;
+    let mut text = String::new();
+
+    match args.format {
+        ConfigFormat::Toml => {
+            for (key, entry) in config.iter() {
+                let value = visible_value(key, &entry.value, args.show_secrets);
+                text.push_str(key);
+                text.push_str(" = ");
+                text.push_str(&render_toml_value(&value));
+                if args.show_origin {
+                    text.push_str(" # ");
+                    text.push_str(&entry.origin.to_string());
+                }
+                text.push('\n');
+            }
+        }
+        ConfigFormat::Json => {
+            let mut object = Map::new();
+            for (key, entry) in config.iter() {
+                let value = visible_value(key, &entry.value, args.show_secrets);
+                let value = toml_to_json(&value);
+                if args.show_origin {
+                    object.insert(
+                        key.to_owned(),
+                        json!({
+                            "value": value,
+                            "origin": entry.origin.to_string(),
+                        }),
+                    );
+                } else {
+                    object.insert(key.to_owned(), value);
+                }
+            }
+            text.push_str(&JsonValue::Object(object).to_string());
+            text.push('\n');
+        }
+    }
+
+    Ok(CommandOutput {
+        stdout: text,
+        stderr: String::new(),
+    })
+}
+
+fn config_set(
+    global: &GlobalArgs,
+    _args: &ConfigArgs,
+    set: &crate::cli::ConfigSetArgs,
+) -> Result<CommandOutput, WolfError> {
+    let cwd = current_dir()?;
+    let project_root = project_root(global, &cwd)?;
+    let path = write_path(&cwd, project_root.as_deref(), set.global)?;
+
+    if is_sensitive_key(&set.key) && !set.force {
+        return Err(ConfigError::InvalidValue {
+            key: set.key.clone(),
+            reason: "credential values are redacted by default; pass `--force` to write one"
+                .to_owned(),
+        }
+        .into());
+    }
+
+    let value = parse_value(&set.value);
+    validate_typed_value(&set.key, &value)?;
+    set_value(&path, &set.key, &value)?;
+
+    if global.quiet {
+        return Ok(CommandOutput::default());
+    }
+    Ok(CommandOutput::status(
+        &format!("set `{}` in `{}`", set.key, path.display()),
+        global.message_format.into(),
+    ))
+}
+
+fn config_unset(
+    global: &GlobalArgs,
+    _args: &ConfigArgs,
+    unset: &crate::cli::ConfigUnsetArgs,
+) -> Result<CommandOutput, WolfError> {
+    let cwd = current_dir()?;
+    let project_root = project_root(global, &cwd)?;
+    let path = write_path(&cwd, project_root.as_deref(), unset.global)?;
+
+    if !remove_value(&path, &unset.key)? {
+        return Err(ConfigError::MissingKey {
+            key: unset.key.clone(),
+        }
+        .into());
+    }
+
+    if global.quiet {
+        return Ok(CommandOutput::default());
+    }
+    Ok(CommandOutput::status(
+        &format!("unset `{}` in `{}`", unset.key, path.display()),
+        global.message_format.into(),
+    ))
+}
+
+fn load_config(global: &GlobalArgs) -> Result<Config, WolfError> {
+    let cwd = current_dir()?;
+    let root = project_root(global, &cwd)?;
+    let mut loader = ConfigLoader::from_process(&cwd)
+        .with_workspace_root(root.clone().unwrap_or_else(|| cwd.clone()));
+
+    for assignment in &global.config {
+        let Some((key, value)) = assignment.split_once('=') else {
+            return Err(WolfError::for_domain(
+                wolfrs_config::INVALID_VALUE,
+                format!("configuration override `{assignment}` must use `KEY=VALUE`"),
+            )
+            .with_remediation("Pass overrides as `--config build.linker=lld`."));
+        };
+        loader = loader.with_override(key, value)?;
+    }
+
+    if let Some(profile) = global.profile_resource {
+        loader = loader.with_resource_profile(config_profile(profile))?;
+    }
+    if let Some(policy) = global.trust_policy {
+        loader = loader.with_trust_policy(config_trust(policy))?;
+    }
+    if global.offline || global.frozen {
+        loader = loader.with_flag("net.offline", true)?;
+    }
+    if global.locked || global.frozen {
+        loader = loader.with_flag("net.locked", true)?;
+    }
+
+    loader.load().map_err(Into::into)
+}
+
+fn config_profile(profile: ResourceProfile) -> ConfigResourceProfile {
+    match profile {
+        ResourceProfile::Fast => ConfigResourceProfile::Fast,
+        ResourceProfile::Balanced => ConfigResourceProfile::Balanced,
+        ResourceProfile::LowResource => ConfigResourceProfile::LowResource,
+    }
+}
+
+fn config_trust(policy: TrustPolicyArg) -> ConfigTrustPolicy {
+    match policy {
+        TrustPolicyArg::Default => ConfigTrustPolicy::Default,
+        TrustPolicyArg::Trusted => ConfigTrustPolicy::Trusted,
+        TrustPolicyArg::Strict => ConfigTrustPolicy::Strict,
+        TrustPolicyArg::Custom => ConfigTrustPolicy::Custom,
+    }
+}
+
+fn project_root(global: &GlobalArgs, cwd: &Path) -> Result<Option<PathBuf>, WolfError> {
+    let start = match &global.manifest_path {
+        Some(path) => {
+            if path.is_dir() {
+                path.clone()
+            } else {
+                path.parent()
+                    .map_or_else(|| cwd.to_path_buf(), Path::to_path_buf)
+            }
+        }
+        None => cwd.to_path_buf(),
+    };
+    find_project_root(start).map_err(Into::into)
+}
+
+fn write_path(cwd: &Path, project_root: Option<&Path>, global: bool) -> Result<PathBuf, WolfError> {
+    if global {
+        user_config_path()
+    } else {
+        Ok(project_config_path(project_root.unwrap_or(cwd)))
+    }
+}
+
+fn user_config_path() -> Result<PathBuf, WolfError> {
+    if let Some(home) = std::env::var_os("WOLFRS_HOME") {
+        return Ok(PathBuf::from(home).join("config.toml"));
+    }
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .ok_or_else(|| {
+            WolfError::for_domain(
+                CONFIG_IO,
+                "could not determine the user home directory for `--global`",
+            )
+            .with_remediation("Set `WOLFRS_HOME` or `HOME`/`USERPROFILE` to a writable directory.")
+        })?;
+    Ok(PathBuf::from(home).join(".wolfrs").join("config.toml"))
+}
+
+fn current_dir() -> Result<PathBuf, WolfError> {
+    std::env::current_dir().map_err(|source| {
+        WolfError::for_domain(CONFIG_IO, "could not determine the current directory")
+            .with_source(source)
+    })
+}
+
+fn validate_typed_value(key: &str, value: &toml::Value) -> Result<(), ConfigError> {
+    match key {
+        "security.trust-policy" => {
+            let text = value.as_str().ok_or_else(|| ConfigError::InvalidValue {
+                key: key.to_owned(),
+                reason: "expected a string trust policy".to_owned(),
+            })?;
+            ConfigTrustPolicy::parse(text)?;
+        }
+        "build.resource-profile" => {
+            let text = value.as_str().ok_or_else(|| ConfigError::InvalidValue {
+                key: key.to_owned(),
+                reason: "expected a string resource profile".to_owned(),
+            })?;
+            ConfigResourceProfile::parse(text)?;
+        }
+        "net.offline" | "net.locked" => {
+            if value.as_bool().is_none() {
+                return Err(ConfigError::InvalidValue {
+                    key: key.to_owned(),
+                    reason: "expected `true` or `false`".to_owned(),
+                });
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn visible_value(key: &str, value: &toml::Value, show_secrets: bool) -> toml::Value {
+    if !show_secrets && is_sensitive_key(key) {
+        toml::Value::String(REDACTED.to_owned())
+    } else {
+        value.clone()
+    }
+}
+
+fn toml_to_json(value: &toml::Value) -> JsonValue {
+    match value {
+        toml::Value::String(text) => JsonValue::String(text.clone()),
+        toml::Value::Integer(number) => JsonValue::from(*number),
+        toml::Value::Float(number) => JsonValue::from(*number),
+        toml::Value::Boolean(boolean) => JsonValue::from(*boolean),
+        toml::Value::Datetime(datetime) => JsonValue::String(datetime.to_string()),
+        toml::Value::Array(values) => JsonValue::Array(values.iter().map(toml_to_json).collect()),
+        toml::Value::Table(table) => {
+            let object: Map<String, JsonValue> = table
+                .iter()
+                .map(|(key, value)| (key.clone(), toml_to_json(value)))
+                .collect();
+            JsonValue::Object(object)
+        }
+    }
 }

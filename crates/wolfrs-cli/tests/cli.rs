@@ -1,4 +1,14 @@
-//! End-to-end binary tests for the Phase 1 CLI contract.
+//! End-to-end binary tests for the CLI contract.
+//!
+//! Phase 1 covers parsing and unimplemented-command behavior. Phase 2 adds
+//! project scaffolding and configuration inspection/editing.
+
+// Integration test helpers are not annotated with `#[test]`, so Clippy's
+// `expect_used` restriction applies to them even though failure is intended.
+#![allow(clippy::expect_used)]
+
+use std::fs;
+use std::path::Path;
 
 use assert_cmd::Command;
 
@@ -101,4 +111,245 @@ fn pass_through_arguments_are_accepted_after_double_dash() {
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8(output.stderr).expect("stderr is utf-8");
     assert!(stderr.contains("`wolfrs run` is not implemented yet"));
+}
+
+#[test]
+fn new_scaffolds_a_package_that_cargo_accepts() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let root = directory.path().join("hello-bin");
+    let output = wolfrs()
+        .args([
+            "new",
+            root.to_str().expect("utf-8 path"),
+            "--bin",
+            "--name",
+            "hello-bin",
+            "--edition",
+            "2021",
+            "--vcs",
+            "none",
+        ])
+        .output()
+        .expect("new should run");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(root.join("Cargo.toml").is_file());
+    assert!(root.join("src/main.rs").is_file());
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("manifest");
+    assert!(manifest.contains("name = \"hello-bin\""));
+    assert!(manifest.contains("edition = \"2021\""));
+
+    assert_cargo_check(&root);
+}
+
+#[test]
+fn init_creates_a_library_and_refuses_to_overwrite() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let root = directory.path().join("existing");
+    fs::create_dir_all(&root).expect("create directory");
+
+    let output = wolfrs()
+        .args([
+            "init",
+            root.to_str().expect("utf-8 path"),
+            "--lib",
+            "--name",
+            "existing",
+            "--vcs",
+            "none",
+        ])
+        .output()
+        .expect("init should run");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(root.join("src/lib.rs").is_file());
+    assert_cargo_check(&root);
+
+    let output = wolfrs()
+        .args(["init", root.to_str().expect("utf-8 path"), "--vcs", "none"])
+        .output()
+        .expect("second init should run");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).expect("stderr is utf-8");
+    assert!(stderr.contains("WOLF-MAN-005"), "stderr: {stderr}");
+}
+
+#[test]
+fn config_set_get_list_and_unset_round_trip() {
+    let project = Project::new();
+    project.write_manifest();
+
+    project
+        .command()
+        .args(["config", "set", "build.target", "x86_64-pc-windows-msvc"])
+        .assert()
+        .success();
+    let config_text =
+        fs::read_to_string(project.root.join(".wolfrs/config.toml")).expect("project config");
+    assert!(config_text.contains("target = \"x86_64-pc-windows-msvc\""));
+
+    let output = project
+        .command()
+        .args(["config", "get", "build.target"])
+        .output()
+        .expect("get should run");
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("stdout"),
+        "build.target = \"x86_64-pc-windows-msvc\"\n"
+    );
+
+    let output = project
+        .command()
+        .args(["config", "get", "build.target", "--show-origin"])
+        .output()
+        .expect("get should run");
+    let stdout = String::from_utf8(output.stdout).expect("stdout");
+    assert!(stdout.contains(".wolfrs"), "stdout: {stdout}");
+
+    let output = project
+        .command()
+        .args(["config", "list", "--format", "json"])
+        .output()
+        .expect("list should run");
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).expect("stdout");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("json object");
+    assert_eq!(parsed["build.target"], "x86_64-pc-windows-msvc");
+
+    project
+        .command()
+        .args(["config", "unset", "build.target"])
+        .assert()
+        .success();
+
+    let output = project
+        .command()
+        .args(["config", "get", "build.target"])
+        .output()
+        .expect("get should run");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).expect("stderr");
+    assert!(stderr.contains("WOLF-CFG-004"), "stderr: {stderr}");
+}
+
+#[test]
+fn config_redacts_credentials_unless_explicitly_authorized() {
+    let project = Project::new();
+    project.write_manifest();
+
+    let output = project
+        .command()
+        .args(["config", "set", "registry.token", "super-secret"])
+        .output()
+        .expect("set should run");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).expect("stderr");
+    assert!(stderr.contains("WOLF-CFG-002"), "stderr: {stderr}");
+
+    project
+        .command()
+        .args(["config", "set", "registry.token", "super-secret", "--force"])
+        .assert()
+        .success();
+
+    let output = project
+        .command()
+        .args(["config", "get", "registry.token"])
+        .output()
+        .expect("get should run");
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("stdout"),
+        "registry.token = \"[REDACTED]\"\n"
+    );
+
+    let output = project
+        .command()
+        .args(["config", "get", "registry.token", "--show-secrets"])
+        .output()
+        .expect("get should run");
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("stdout"),
+        "registry.token = \"super-secret\"\n"
+    );
+}
+
+#[test]
+fn config_global_writes_to_the_user_config() {
+    let project = Project::new();
+    project.write_manifest();
+
+    project
+        .command()
+        .args(["config", "set", "build.linker", "gold", "--global"])
+        .assert()
+        .success();
+
+    let user_config = project.wolfrs_home.join("config.toml");
+    let text = fs::read_to_string(&user_config).expect("user config");
+    assert!(text.contains("linker = \"gold\""));
+    assert!(!project.root.join(".wolfrs/config.toml").exists());
+}
+
+fn assert_cargo_check(root: &Path) {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = std::process::Command::new(cargo)
+        .args(["check", "--offline", "--quiet"])
+        .current_dir(root)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_MANIFEST_DIR")
+        .status()
+        .expect("cargo check should run");
+    assert!(status.success(), "generated project failed `cargo check`");
+}
+
+/// Isolated project and user-home environment for config tests.
+struct Project {
+    _directory: tempfile::TempDir,
+    root: std::path::PathBuf,
+    wolfrs_home: std::path::PathBuf,
+    home: std::path::PathBuf,
+}
+
+impl Project {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory.path().join("project");
+        let wolfrs_home = directory.path().join("wolfrs-home");
+        let home = directory.path().join("home");
+        fs::create_dir_all(&root).expect("create project");
+        fs::create_dir_all(&wolfrs_home).expect("create wolfrs home");
+        fs::create_dir_all(&home).expect("create home");
+        Self {
+            _directory: directory,
+            root,
+            wolfrs_home,
+            home,
+        }
+    }
+
+    fn write_manifest(&self) {
+        fs::write(
+            self.root.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .expect("write manifest");
+    }
+
+    fn command(&self) -> Command {
+        let mut command = wolfrs();
+        command
+            .current_dir(&self.root)
+            .env_clear()
+            .env("WOLFRS_HOME", &self.wolfrs_home)
+            .env("USERPROFILE", &self.home)
+            .env("HOME", &self.home);
+        command
+    }
 }

@@ -12,12 +12,16 @@ path = "src/main.rs"
 
 [dependencies]
 wolfrs-core.workspace = true
+wolfrs-config.workspace = true
 wolfrs-diagnostics.workspace = true
+wolfrs-manifest.workspace = true
 clap.workspace = true
+serde_json.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
-serde_json.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

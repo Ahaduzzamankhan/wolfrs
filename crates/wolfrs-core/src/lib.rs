@@ -12,5 +12,5 @@ pub mod redaction;
 
 pub use error::{ErrorCode, ErrorDomain, WolfError};
 pub use exit::{ExitCode, ExitCodeParseError};
-pub use ids::{IdError, PackageId, SourceId, SourceKind, TargetTriple};
+pub use ids::{IdError, PackageId, PackageName, SourceId, SourceKind, TargetTriple};
 pub use redaction::{REDACTED, is_sensitive_key, redact_args, redact_env_vars, redact_key_value};

@@ -1,0 +1,23 @@
+[package]
+name = "wolfrs-manifest"
+description = "Cargo-compatible manifest parsing, workspace discovery, and lossless editing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+wolfrs-core.workspace = true
+glob.workspace = true
+semver.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
