@@ -112,10 +112,12 @@ pub struct DownloadCoordinator {
     max_content_length: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Inflight {
     done: AtomicBool,
     notify: tokio::sync::Notify,
+    /// watch channel signaling completion (watch-based single-flight).
+    done_tx: tokio::sync::watch::Sender<bool>,
 }
 
 impl DownloadCoordinator {
@@ -175,15 +177,21 @@ impl DownloadCoordinator {
             if let Some(existing) = map.get(&key) {
                 (existing.clone(), false)
             } else {
-                let slot = Arc::new(Inflight::default());
+                let (done_tx, _done_rx) = tokio::sync::watch::channel(false);
+                let slot = Arc::new(Inflight {
+                    done: AtomicBool::new(false),
+                    notify: tokio::sync::Notify::new(),
+                    done_tx,
+                });
                 map.insert(key.clone(), slot.clone());
                 (slot, true)
             }
         };
 
         if !leader {
-            // Wait for leader, then return by re-downloading check? Simplest:
-            // wait, then attempt to read committed artifact.
+            // watch-based single-flight: wait for leader's done_tx.
+            let mut done_rx = inflight.done_tx.subscribe();
+            let _ = done_rx.changed().await;
             inflight.notify.notified().await;
             return read_committed(destination, expected_sha256).await;
         }
@@ -191,6 +199,7 @@ impl DownloadCoordinator {
         let result = self.do_download(url, &key, destination).await;
         // Notify followers + clear.
         inflight.done.store(true, Ordering::SeqCst);
+        let _ = inflight.done_tx.send(true);
         inflight.notify.notify_waiters();
         self.inflight.lock().await.remove(&key);
         result
@@ -374,6 +383,34 @@ impl DownloadCoordinator {
             blake3: blake3_hex,
             size,
         })
+    }
+}
+
+/// RAII guard removing the .part file on drop unless commit.
+#[derive(Debug)]
+struct PartGuard {
+    path: PathBuf,
+    committed: bool,
+}
+
+impl PartGuard {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            committed: false,
+        }
+    }
+    fn commit(mut self) -> PathBuf {
+        self.committed = true;
+        self.path.clone()
+    }
+}
+
+impl Drop for PartGuard {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
