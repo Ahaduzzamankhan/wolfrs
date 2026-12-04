@@ -479,10 +479,12 @@ impl Snapshot {
 }
 
 /// A `pubgrub::DependencyProvider` over a fetched [`Snapshot`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SnapshotProvider<'a> {
     snapshot: &'a Snapshot,
     roots: &'a [RootDependency],
+    /// Optional dependencies enabled by feature re-feed (slice 3e).
+    optional_enabled: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 const ROOT_PACKAGE: &str = "__wolfrs_root__";
@@ -491,7 +493,25 @@ impl<'a> SnapshotProvider<'a> {
     /// Creates a provider; `roots` supply the synthetic root's constraints.
     #[must_use]
     pub fn new(snapshot: &'a Snapshot, roots: &'a [RootDependency]) -> Self {
-        Self { snapshot, roots }
+        Self {
+            snapshot,
+            roots,
+            optional_enabled: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Creates a provider with optional dependencies re-fed (`FEAT-RES-001`).
+    #[must_use]
+    pub fn with_optional(
+        snapshot: &'a Snapshot,
+        roots: &'a [RootDependency],
+        optional_enabled: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    ) -> Self {
+        Self {
+            snapshot,
+            roots,
+            optional_enabled,
+        }
     }
 }
 
@@ -565,7 +585,7 @@ impl pubgrub::DependencyProvider for SnapshotProvider<'_> {
             if !include_dependency(
                 dependency,
                 package,
-                &BTreeMap::new(),
+                &self.optional_enabled,
                 &wolfrs_core::TargetTriple::host(),
             ) {
                 continue;
@@ -597,7 +617,25 @@ pub fn pubgrub_select(
     snapshot: &Snapshot,
     roots: &[RootDependency],
 ) -> Result<std::collections::BTreeMap<String, Version>, ResolveError> {
+    // First pass without optional re-feed.
     let provider = SnapshotProvider::new(snapshot, roots);
+    let first = pubgrub::resolve(&provider, ROOT_PACKAGE.to_owned(), Version::new(0, 0, 0))
+        .map_err(translate_pubgrub_error)?;
+    let mut first_map = std::collections::BTreeMap::new();
+    for (name, version) in &first {
+        if name != ROOT_PACKAGE {
+            first_map.insert(name.clone(), version.clone());
+        }
+    }
+    // Optional re-feed + re-solve (slice 3e): enable optionals discovered in
+    // first-pass feature unification, then re-run `pubgrub::resolve`.
+    let optional_enabled = collect_optionals(
+        snapshot,
+        &first_map,
+        &std::collections::BTreeMap::new(),
+        crate::model::ResolverKind::V3,
+    );
+    let provider = SnapshotProvider::with_optional(snapshot, roots, optional_enabled);
     let selected = pubgrub::resolve(&provider, ROOT_PACKAGE.to_owned(), Version::new(0, 0, 0))
         .map_err(translate_pubgrub_error)?;
     let mut output = std::collections::BTreeMap::new();
