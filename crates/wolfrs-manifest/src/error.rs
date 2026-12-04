@@ -159,6 +159,15 @@ pub enum ManifestError {
         #[source]
         source: io::Error,
     },
+    /// An edited manifest could not be written atomically.
+    #[error("could not write manifest `{path}`")]
+    Write {
+        /// Manifest path.
+        path: PathBuf,
+        /// Underlying I/O failure.
+        #[source]
+        source: io::Error,
+    },
     /// Git initialization failed.
     #[error("could not initialize a Git repository in `{path}`")]
     Vcs {
@@ -183,7 +192,9 @@ impl ManifestError {
     #[must_use]
     pub const fn code(&self) -> ErrorCode {
         match self {
-            Self::Read { .. } | Self::Parse { .. } | Self::TooLarge { .. } => MANIFEST_IO,
+            Self::Read { .. } | Self::Parse { .. } | Self::TooLarge { .. } | Self::Write { .. } => {
+                MANIFEST_IO
+            }
             Self::MissingPackageName { .. }
             | Self::InvalidPackageName { .. }
             | Self::InvalidVersion { .. }
@@ -207,6 +218,9 @@ impl ManifestError {
         match self {
             Self::Read { .. } | Self::Parse { .. } => {
                 Some("Check the manifest path and TOML syntax, then retry.")
+            }
+            Self::Write { .. } => {
+                Some("Check file permissions and available disk space, then retry.")
             }
             Self::TooLarge { .. } => Some(
                 "Cargo manifests must stay below 10 MiB; split the workspace or remove generated data.",

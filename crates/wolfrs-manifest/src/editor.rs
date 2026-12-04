@@ -346,7 +346,7 @@ fn parse_inline_value(text: &str, label: &Path) -> Result<Value, ManifestError> 
 
 fn write_atomic(path: &Path, contents: &str) -> Result<(), ManifestError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|source| ManifestError::ScaffoldIo {
+    fs::create_dir_all(parent).map_err(|source| ManifestError::Write {
         path: path.to_path_buf(),
         source,
     })?;
@@ -368,18 +368,18 @@ fn write_and_rename(
     destination: &Path,
     contents: &str,
 ) -> Result<(), ManifestError> {
-    let mut file = fs::File::create(temporary).map_err(|source| ManifestError::ScaffoldIo {
+    let mut file = fs::File::create(temporary).map_err(|source| ManifestError::Write {
         path: destination.to_path_buf(),
         source,
     })?;
     file.write_all(contents.as_bytes())
         .and_then(|()| file.sync_all())
-        .map_err(|source| ManifestError::ScaffoldIo {
+        .map_err(|source| ManifestError::Write {
             path: destination.to_path_buf(),
             source,
         })?;
     drop(file);
-    fs::rename(temporary, destination).map_err(|source| ManifestError::ScaffoldIo {
+    fs::rename(temporary, destination).map_err(|source| ManifestError::Write {
         path: destination.to_path_buf(),
         source,
     })
