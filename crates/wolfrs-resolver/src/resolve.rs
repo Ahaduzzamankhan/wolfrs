@@ -136,6 +136,17 @@ pub fn resolve_with_target(
     kind: ResolverKind,
     target: &wolfrs_core::TargetTriple,
 ) -> Result<Resolution, ResolveError> {
+    resolve_with_msrv(snapshot, roots, kind, target, None)
+}
+
+/// Resolver v3 MSRV-aware selection; msrv orders compatible versions first.
+pub fn resolve_with_msrv(
+    snapshot: &Snapshot,
+    roots: &[RootDependency],
+    kind: ResolverKind,
+    target: &wolfrs_core::TargetTriple,
+    msrv: Option<&Version>,
+) -> Result<Resolution, ResolveError> {
     let mut requirements: BTreeMap<String, Vec<VersionReq>> = BTreeMap::new();
     let mut feature_requests: BTreeMap<String, FeatureRequest> = BTreeMap::new();
     let mut root_names = BTreeSet::new();
@@ -166,6 +177,8 @@ pub fn resolve_with_target(
         0,
         &BTreeMap::new(),
         target,
+        kind,
+        msrv,
     )?;
     // Optional re-feed: discover which optional dependencies features enabled,
     // then re-solve including exactly those optional edges.
@@ -177,6 +190,8 @@ pub fn resolve_with_target(
         0,
         &optional_enabled,
         target,
+        kind,
+        msrv,
     )?;
 
     // `links` uniqueness.
@@ -267,6 +282,8 @@ fn solve(
     depth: usize,
     optional_enabled: &BTreeMap<String, std::collections::BTreeSet<String>>,
     target: &wolfrs_core::TargetTriple,
+    kind: ResolverKind,
+    msrv: Option<&Version>,
 ) -> Result<BTreeMap<String, Version>, ResolveError> {
     if depth > 10_000 {
         return Err(ResolveError::Limit {
@@ -290,6 +307,17 @@ fn solve(
     let versions = snapshot.versions(&name);
     let mut ordered: Vec<&IndexVersion> = versions.iter().collect();
     ordered.sort_by_key(|entry| std::cmp::Reverse(version_of(entry)));
+    if kind == ResolverKind::V3
+        && let Some(msrv) = msrv
+    {
+        ordered.sort_by_key(|entry| {
+            entry
+                .rust_version
+                .as_deref()
+                .and_then(|text| Version::parse(text).ok())
+                .is_some_and(|required| required > *msrv)
+        });
+    }
 
     let mut tried = false;
     for entry in ordered {
@@ -349,6 +377,8 @@ fn solve(
                 depth + 1,
                 optional_enabled,
                 target,
+                kind,
+                msrv,
             ) {
                 return Ok(result);
             }
