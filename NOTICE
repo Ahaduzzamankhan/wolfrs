@@ -1,0 +1,7 @@
+WOLFRS
+Copyright 2026 WOLFRS Contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party crates retain their own licenses; see `cargo deny check` / `deny.toml`.
+`pubgrub` is MPL-2.0 and isolated inside `wolfrs-resolver`; its types are not exposed.
