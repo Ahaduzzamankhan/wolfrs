@@ -104,22 +104,10 @@ async fn execute_metadata(
     }
     // Offline/no-network: local workspace only; never hangs on registry prefetch.
     let resolution = workspace_resolution(global)?;
-    let mut packages = Vec::new();
-    for package in resolution.packages.values() {
-        packages.push(json!({
-            "name": package.name,
-            "version": package.version.to_string(),
-            "features": package.features,
-            "dependencies": package.dependencies,
-            "links": package.links,
-        }));
-    }
-    let output = json!({
-        "version": 1,
-        "workspace_root": workspace_root(global)?.to_string_lossy(),
-        "packages": packages,
-        "roots": resolution.roots,
-    });
+    let workspace_root = workspace_root(global)?.to_string_lossy().to_string();
+    let target_directory = format!("{workspace_root}/target");
+    let output =
+        wolfrs_resolver::metadata::from_resolution(&resolution, &workspace_root, &target_directory);
     let mut rendered = render_json(&output)?;
     rendered.shrink_to_fit();
     Ok(CommandOutput {
