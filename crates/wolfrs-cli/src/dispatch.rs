@@ -17,8 +17,8 @@ use wolfrs_manifest::{
 use wolfrs_registry::{RegistryBackend, SparseHttpRegistry};
 
 use crate::cli::{
-    Cli, Command, ConfigArgs, ConfigCommand, ConfigFormat, GlobalArgs, InfoArgs, OutputFormat,
-    ResourceProfile, SearchArgs, TrustPolicyArg,
+    Cli, Command, ConfigArgs, ConfigCommand, ConfigFormat, GlobalArgs, InfoArgs, MetadataArgs,
+    OutputFormat, ResourceProfile, SearchArgs, TreeArgs, TrustPolicyArg,
 };
 
 /// Text produced by a completed command.
@@ -65,10 +65,131 @@ pub async fn execute(cli: &Cli) -> Result<CommandOutput, WolfError> {
         Command::Init(args) => scaffold(&cli.global, &args.path, args.options(), "wolfrs init"),
         Command::New(args) => scaffold(&cli.global, &args.path, args.options(), "wolfrs new"),
         Command::Config(args) => execute_config(&cli.global, args),
+        Command::Tree(args) => execute_tree(&cli.global, args),
+        Command::Metadata(args) => execute_metadata(&cli.global, args),
         Command::Info(args) => execute_info(&cli.global, args).await,
         Command::Search(args) => execute_search(&cli.global, args).await,
         command => Err(WolfError::not_implemented(command.label())),
     }
+}
+
+fn execute_tree(global: &GlobalArgs, args: &TreeArgs) -> Result<CommandOutput, WolfError> {
+    let resolution = workspace_resolution(global)?;
+    let graph = wolfrs_resolver::DependencyGraph::from_resolution(&resolution);
+    let root = args
+        .package
+        .clone()
+        .or_else(|| resolution.roots.iter().next().cloned())
+        .unwrap_or_default();
+    Ok(CommandOutput {
+        stdout: graph.render_tree(&resolution, &root),
+        stderr: String::new(),
+    })
+}
+
+fn execute_metadata(global: &GlobalArgs, args: &MetadataArgs) -> Result<CommandOutput, WolfError> {
+    if args.format_version != 1 {
+        return Err(WolfError::for_domain(
+            wolfrs_core::ErrorCode::new(ErrorDomain::Cli, 2),
+            format!(
+                "unsupported metadata format version `{}`",
+                args.format_version
+            ),
+        )
+        .with_remediation("Use `--format-version 1`."));
+    }
+    let resolution = workspace_resolution(global)?;
+    let mut packages = Vec::new();
+    for package in resolution.packages.values() {
+        packages.push(json!({
+            "name": package.name,
+            "version": package.version.to_string(),
+            "features": package.features,
+            "dependencies": package.dependencies,
+            "links": package.links,
+        }));
+    }
+    let output = json!({
+        "version": 1,
+        "workspace_root": workspace_root(global)?.to_string_lossy(),
+        "packages": packages,
+        "roots": resolution.roots,
+    });
+    let mut rendered = render_json(&output)?;
+    rendered.shrink_to_fit();
+    Ok(CommandOutput {
+        stdout: rendered,
+        stderr: String::new(),
+    })
+}
+
+fn workspace_resolution(global: &GlobalArgs) -> Result<wolfrs_resolver::Resolution, WolfError> {
+    let root = workspace_root(global)?;
+    let workspace =
+        wolfrs_manifest::Workspace::discover(&root, wolfrs_manifest::WorkspaceOptions::default())?;
+    let member_names: std::collections::BTreeSet<String> = workspace
+        .members
+        .iter()
+        .map(|member| member.package.name.as_str().to_owned())
+        .collect();
+
+    let mut packages = std::collections::BTreeMap::new();
+    let mut roots = std::collections::BTreeSet::new();
+    for member in &workspace.members {
+        let name = member.package.name.as_str().to_owned();
+        if member_names.len() == 1 || workspace.root == member.path {
+            roots.insert(name.clone());
+        }
+        let mut dependencies = std::collections::BTreeSet::new();
+        for (dep_name, _dependency) in member
+            .dependencies
+            .iter()
+            .chain(member.build_dependencies.iter())
+        {
+            if member_names.contains(dep_name) {
+                dependencies.insert(dep_name.clone());
+            }
+        }
+        packages.insert(
+            name.clone(),
+            wolfrs_resolver::ResolvedPackage {
+                name,
+                version: member.package.version.clone(),
+                features: std::collections::BTreeSet::new(),
+                links: member
+                    .manifest
+                    .package
+                    .as_ref()
+                    .and_then(|package| package.links.clone()),
+                yanked: false,
+                dependencies,
+            },
+        );
+    }
+    // Roots default to every workspace member when ambiguous.
+    if roots.is_empty() {
+        roots = member_names;
+    }
+    Ok(wolfrs_resolver::Resolution {
+        packages,
+        roots,
+        root_version: None,
+    })
+}
+
+fn workspace_root(global: &GlobalArgs) -> Result<PathBuf, WolfError> {
+    let cwd = current_dir()?;
+    let start = match &global.manifest_path {
+        Some(path) => {
+            if path.is_dir() {
+                path.clone()
+            } else {
+                path.parent().map_or_else(|| cwd.clone(), Path::to_path_buf)
+            }
+        }
+        None => cwd.clone(),
+    };
+    Ok(find_project_root(start)?.unwrap_or(cwd))
 }
 
 async fn execute_info(global: &GlobalArgs, args: &InfoArgs) -> Result<CommandOutput, WolfError> {

@@ -391,6 +391,22 @@ pub struct SearchArgs {
     pub format: OutputFormat,
 }
 
+/// Arguments for `wolfrs tree`.
+#[derive(Debug, Default, Args)]
+pub struct TreeArgs {
+    /// Focus on a package within the workspace.
+    #[arg(long, value_name = "NAME")]
+    pub package: Option<String>,
+}
+
+/// Arguments for `wolfrs metadata`.
+#[derive(Debug, Default, Args)]
+pub struct MetadataArgs {
+    /// Metadata format version (only `1` is supported).
+    #[arg(long, default_value_t = 1, value_name = "N")]
+    pub format_version: u32,
+}
+
 /// Arguments after `--` forwarded to an underlying tool or test binary.
 #[derive(Debug, Default, Args)]
 pub struct PassThroughArgs {
@@ -437,7 +453,7 @@ pub enum Command {
     /// Build documentation.
     Doc(StubArgs),
     /// Display the dependency tree.
-    Tree(StubArgs),
+    Tree(TreeArgs),
     /// Search a registry.
     Search(SearchArgs),
     /// Show package information.
@@ -449,7 +465,7 @@ pub enum Command {
     /// Audit dependencies and licenses.
     Audit(StubArgs),
     /// Emit machine-readable workspace metadata.
-    Metadata(StubArgs),
+    Metadata(MetadataArgs),
     /// Inspect or override configuration.
     Config(ConfigArgs),
     /// Inspect or maintain the package and artifact caches.

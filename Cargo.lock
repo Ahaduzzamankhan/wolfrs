@@ -1620,6 +1620,7 @@ dependencies = [
  "wolfrs-diagnostics",
  "wolfrs-manifest",
  "wolfrs-registry",
+ "wolfrs-resolver",
 ]
 
 [[package]]

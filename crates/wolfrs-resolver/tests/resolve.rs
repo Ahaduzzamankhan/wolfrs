@@ -1,0 +1,158 @@
+//! Resolution core, feature, links, and DAG tests.
+
+#![allow(clippy::expect_used)]
+
+use std::collections::BTreeMap;
+
+use semver::VersionReq;
+use wolfrs_registry::{IndexDependency, IndexVersion};
+use wolfrs_resolver::{
+    DependencyGraph, DependencyKind, FeatureRequest, ResolverKind, RootDependency, Snapshot,
+    compute_features, resolve,
+};
+
+const CHECKSUM: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn dep(name: &str, req: &str) -> IndexDependency {
+    IndexDependency {
+        name: name.to_owned(),
+        req: req.to_owned(),
+        ..Default::default()
+    }
+}
+
+fn version(name: &str, vers: &str, deps: Vec<IndexDependency>) -> IndexVersion {
+    IndexVersion {
+        name: name.to_owned(),
+        vers: vers.to_owned(),
+        deps,
+        cksum: CHECKSUM.to_owned(),
+        features: BTreeMap::new(),
+        features2: BTreeMap::new(),
+        yanked: false,
+        links: None,
+        rust_version: None,
+        v: None,
+    }
+}
+
+fn root(name: &str, req: &str) -> RootDependency {
+    RootDependency {
+        name: name.to_owned(),
+        package: None,
+        req: VersionReq::parse(req).expect("req"),
+        kind: DependencyKind::Normal,
+        optional: false,
+        default_features: true,
+        features: Vec::new(),
+    }
+}
+
+#[test]
+fn resolves_newest_satisfying_and_backtracks() {
+    let mut snapshot = Snapshot::new();
+    snapshot.add(
+        "a",
+        vec![version("a", "1.0.0", vec![]), version("a", "1.2.0", vec![])],
+    );
+    snapshot.add("b", vec![version("b", "1.0.0", vec![dep("a", "=1.0.0")])]);
+
+    // root a=1.2 conflicts with b's a=1.0.0; solver backtracks to a=1.0.0.
+    let resolution = resolve(
+        &snapshot,
+        &[root("a", "1"), root("b", "1")],
+        ResolverKind::V3,
+    )
+    .expect("resolve");
+    assert_eq!(resolution.packages["a"].version.to_string(), "1.0.0");
+    assert_eq!(resolution.packages["b"].version.to_string(), "1.0.0");
+    assert!(resolution.packages["b"].dependencies.contains("a"));
+}
+
+#[test]
+fn yanked_versions_are_not_selected_when_unyanked_exist() {
+    let mut snapshot = Snapshot::new();
+    let mut yanked = version("a", "2.0.0", vec![]);
+    yanked.yanked = true;
+    snapshot.add("a", vec![version("a", "1.0.0", vec![]), yanked]);
+    let resolution = resolve(&snapshot, &[root("a", "1")], ResolverKind::V2).expect("resolve");
+    assert_eq!(resolution.packages["a"].version.to_string(), "1.0.0");
+}
+
+#[test]
+fn no_solution_is_reported() {
+    let mut snapshot = Snapshot::new();
+    snapshot.add("a", vec![version("a", "1.0.0", vec![])]);
+    let result = resolve(&snapshot, &[root("a", "2")], ResolverKind::V1);
+    assert!(result.is_err());
+}
+
+#[test]
+fn duplicate_links_are_rejected() {
+    let mut snapshot = Snapshot::new();
+    let mut a = version("a", "1.0.0", vec![]);
+    a.links = Some("native".to_owned());
+    let mut b = version("b", "1.0.0", vec![]);
+    b.links = Some("native".to_owned());
+    snapshot.add("a", vec![a]);
+    snapshot.add("b", vec![b]);
+    let result = resolve(
+        &snapshot,
+        &[root("a", "1"), root("b", "1")],
+        ResolverKind::V2,
+    );
+    assert!(result.is_err(), "duplicate links must be rejected");
+}
+
+#[test]
+fn local_feature_closure_resolves_defaults_and_dep_specs() {
+    let mut features = BTreeMap::new();
+    features.insert("default".to_owned(), vec!["std".to_owned()]);
+    features.insert("std".to_owned(), vec![]);
+    features.insert("serde".to_owned(), vec!["dep:serde".to_owned()]);
+    let mut v = version(
+        "demo",
+        "1.0.0",
+        vec![IndexDependency {
+            name: "serde".to_owned(),
+            req: "1".to_owned(),
+            optional: true,
+            ..Default::default()
+        }],
+    );
+    v.features = features;
+
+    let computed = compute_features(
+        &v,
+        &FeatureRequest {
+            features: ["serde".to_owned()].into_iter().collect(),
+            default_features: true,
+            optional_deps: Default::default(),
+        },
+    );
+    assert!(computed.enabled.contains("default"));
+    assert!(computed.enabled.contains("std"));
+    assert!(computed.enabled.contains("serde"));
+    assert!(
+        computed.optional_deps.contains("serde"),
+        "feature `serde` enables optional dep"
+    );
+}
+
+#[test]
+fn petgraph_dag_and_tree_render() {
+    let mut snapshot = Snapshot::new();
+    snapshot.add("app", vec![version("app", "0.1.0", vec![dep("lib", "1")])]);
+    snapshot.add("lib", vec![version("lib", "1.0.0", vec![])]);
+    let resolution =
+        resolve(&snapshot, &[root("app", "0.1.0")], ResolverKind::V2).expect("resolve");
+
+    let graph = DependencyGraph::from_resolution(&resolution);
+    assert_eq!(graph.node_count(), 2);
+    assert_eq!(graph.edge_count(), 1);
+    assert!(!graph.is_cyclic());
+    assert!(graph.topological_order().is_some());
+    let tree = graph.render_tree(&resolution, "app");
+    assert!(tree.contains("app"), "tree: {tree}");
+    assert!(tree.contains("└── lib"), "tree: {tree}");
+}

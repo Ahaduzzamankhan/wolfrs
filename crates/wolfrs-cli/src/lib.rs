@@ -13,8 +13,8 @@ mod version;
 pub use cli::{
     Cli, ColorMode, ConfigArgs, ConfigCommand, ConfigFormat, ConfigGetArgs, ConfigListArgs,
     ConfigSetArgs, ConfigUnsetArgs, EditionArg, GlobalArgs, InfoArgs, InitArgs, MessageFormatArg,
-    NewArgs, OutputFormat, PassThroughArgs, ResourceProfile, ScaffoldArgs, SearchArgs, SelfCommand,
-    StubArgs, TrustPolicyArg, VcsArg,
+    MetadataArgs, NewArgs, OutputFormat, PassThroughArgs, ResourceProfile, ScaffoldArgs,
+    SearchArgs, SelfCommand, StubArgs, TreeArgs, TrustPolicyArg, VcsArg,
 };
 pub use dispatch::{CommandOutput, execute};
 
@@ -110,11 +110,9 @@ mod tests {
         &["fmt"],
         &["clippy"],
         &["doc"],
-        &["tree"],
         &["publish"],
         &["package"],
         &["audit"],
-        &["metadata"],
         &["cache"],
         &["analyze"],
         &["doctor"],

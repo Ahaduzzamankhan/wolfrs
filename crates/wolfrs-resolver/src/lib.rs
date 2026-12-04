@@ -9,10 +9,18 @@
 //! `petgraph` DAG, `wolfrs tree`, and `wolfrs metadata` build on this boundary.
 
 pub mod error;
+pub mod feature;
+pub mod graph;
+pub mod model;
 pub mod range;
+pub mod resolve;
 
 pub use error::{
     DUPLICATE_LINKS, INVALID_REQUIREMENT, NO_SOLUTION, RESOLVER_LIMIT, ResolveError,
     UNKNOWN_PACKAGE,
 };
+pub use feature::{ComputedFeatures, FeatureRequest, compute_features};
+pub use graph::DependencyGraph;
+pub use model::{DependencyKind, Resolution, ResolvedPackage, ResolverKind};
 pub use range::{parse_req, ranges_from_req};
+pub use resolve::{RootDependency, Snapshot, resolve};
