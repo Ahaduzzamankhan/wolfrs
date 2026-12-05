@@ -18,10 +18,12 @@ modified, forked, or redistributed.
 
 In summary (the text below controls, and this summary does not change it):
 you may view, download, build, run, and commercially USE the Software without
-paying a fee; you may prepare modifications for contribution to the official
-project; you may not redistribute the Software, publish modified versions,
-create independent forks, or sell the Software itself, unless the Licensor
-gives Written Permission.
+paying a fee; you may embed the unmodified Software as a component of your own
+products, including closed-source products, and ship those products; you may
+prepare modifications for contribution to the official project; you may not
+redistribute the Software on its own, publish modified versions, create
+independent forks, or sell the Software itself, unless the Licensor gives
+Written Permission.
 
 --------------------------------------------------------------------------------
 SECTION 1. DEFINITIONS
@@ -65,7 +67,9 @@ Contribution, and each entity on whose behalf a Contribution is Submitted.
 based on or derived from the Software or any part of it and that incorporates
 or adapts copyrightable expression from the Software, including modifications,
 adaptations, translations, ports, forks, and compilations or collective works
-that include the Software. An Independent Work is not a Derivative Work.
+that include the Software. An Independent Work is not a Derivative Work, and Your Product is not a
+Derivative Work merely because it embeds the Software in accordance with
+Section 4.8.
 
 "Distribute" (and "Distribution" and "Redistribute") means to make a copy of
 the Software or of any Derivative Work available to any person other than You
@@ -76,6 +80,8 @@ code-hosting service, package registry, container registry, application store,
 file-sharing location, or cloud-storage location accessible by others; creating
 or maintaining a Mirror; embedding or bundling in a product, device, image, or
 installer delivered to others; and hosting for download.
+
+"Embedded Distribution" has the meaning given in Section 4.8.
 
 "Independent Work" means software, a plugin, a script, a service, or any other
 work that You create independently and that (a) does not copy, include, or
@@ -175,6 +181,8 @@ rights under this License, each of which is bound by it and for whose
 compliance You are responsible. If You accept this License on behalf of an
 entity, You represent that You have authority to bind it.
 
+"Your Product" has the meaning given in Section 4.8.
+
 --------------------------------------------------------------------------------
 SECTION 2. ACCEPTANCE, SCOPE, AND STRUCTURE
 --------------------------------------------------------------------------------
@@ -266,7 +274,8 @@ Software.
 
 4.2 Use Versus Redistribution. Commercial Use means USING the Software.
 Commercial redistribution means DISTRIBUTING it. This License permits the
-first and not the second. Permission for Commercial Use does not include any
+first, and permits Distribution only as stated in Section 4.8 (Embedded Use in
+Your Products). Permission for Commercial Use does not otherwise include any
 right to Distribute the Software or any Derivative Work, whether for payment or
 not.
 
@@ -284,8 +293,9 @@ You or to anyone else; You must obtain Your copy from Official Channels.
 
 4.5 What Commercial Permission Does Not Include. Permission for Commercial Use
 does not permit You to: (a) sell, license, or otherwise offer the Software
-itself, independently or as part of a bundle, as a product; (b) Distribute
-source code or Builds; (c) publish competing modified versions; (d) claim
+itself, independently or as part of a bundle of software products, as a product
+(Your Product under Section 4.8 is not the Software itself); (b) Distribute
+source code or Builds, except as embedded in Your Product under Section 4.8; (c) publish competing modified versions; (d) claim
 ownership or authorship of the Software; (e) provide a Resale Offering; or (f)
 imply that the Licensor endorses, sponsors, or is affiliated with You or Your
 products. The Licensor has no obligation to provide support, maintenance, or
@@ -298,6 +308,54 @@ this Section; see Section 5.2.
 separate written agreements (for example, for redistribution, OEM bundling,
 modified commercial deployment, or support). No such agreement is required for
 the uses this License permits.
+
+4.8 Embedded Use in Your Products. You may incorporate Unmodified Official
+Releases of the Software as a component of Your own software product or
+service ("Your Product"), including a closed-source or proprietary product, and
+may Distribute Your Product, including to customers and through application
+stores, with the Software embedded in it (an "Embedded Distribution"), without
+fee and without any obligation to disclose or license the source code of Your
+Product, provided that:
+
+(a) Unmodified. The Software is not Modified (Configuration is permitted) and
+    is incorporated in the form of Official Source or Official Binaries, built
+    under the Licensor's documented instructions where applicable;
+
+(b) Component, Not Substitute. Your Product contains substantial functionality
+    of its own beyond the Software, and is not a Resale Offering, a rebranded
+    or white-label version of the Software, or a competing distribution of the
+    Software;
+
+(c) No Standalone Access. You do not make the Software available separately
+    from Your Product, and do not make the Software's source code publicly
+    accessible, including by copying it into a public repository or publishing
+    it as a standalone package. Your Product may declare the Software as a
+    dependency that is retrieved from Official Channels;
+
+(d) Notices. Your Product includes, in its documentation, an "About" or
+    "Licenses" screen, or a notices file, the Software's name and copyright
+    notice, the Licensor's name, a statement that the Software is licensed
+    under FPSCL-1.0 with a pointer to [OFFICIAL REPOSITORY URL], and the
+    notices of Third-Party Components that accompany the Software;
+
+(e) Recipients. Your terms for Your Product do not claim ownership of the
+    Software or grant recipients rights in it beyond this Section. Each
+    recipient of an Embedded Distribution receives from the Licensor directly
+    (and not as a sublicense from You) a license to use the embedded Software
+    solely as part of Your Product, on the terms of this License, with no right
+    to extract, Modify, or Distribute it separately. Recipients who want other
+    rights must obtain them from the Licensor; and
+
+(f) Marks. Section 9.4 applies. You may state accurately that Your Product
+    includes the Software.
+
+4.9 Your Product's Own Code. The Licensor claims no ownership of Your Product's
+own code and imposes no license obligation on it (including no copyleft or
+source-disclosure obligation). Your Product is not a Derivative Work merely
+because it embeds the Software under Section 4.8. Persons who lawfully receive
+Your Product may transfer it as a whole, with the Software embedded and
+unmodified, to the extent Your terms allow, and each further recipient is
+licensed as stated in Section 4.8(e).
 
 --------------------------------------------------------------------------------
 SECTION 5. MODIFICATION: PRIVATE USE, CONTRIBUTION PREPARATION,
@@ -351,8 +409,8 @@ Modifications and are not restricted by Sections 5.2, 6.1, or 6.2: (a)
 Configuration; (b) Building Unmodified Official Source under the Licensor's
 documented build instructions; and (c) creating, using, and distributing
 Independent Works, provided an Independent Work does not include or bundle any
-part of the Software (a distributed Independent Work may refer users to
-Official Channels). This License grants no right to any part of the Software
+part of the Software except as Section 4.8 permits (a distributed Independent
+Work may refer users to Official Channels). This License grants no right to any part of the Software
 that an Independent Work might include.
 
 --------------------------------------------------------------------------------
@@ -396,25 +454,28 @@ You must not, and must not permit, induce, or assist others to:
 SECTION 7. DISTRIBUTION RESTRICTIONS
 --------------------------------------------------------------------------------
 
-7.1 No Distribution. Except as stated in Sections 7.4 through 7.7 or in a
+7.1 No Distribution. Except as stated in Section 4.8, Sections 7.4 through 7.7, or in a
 Written Permission, You must not Distribute the Software, in source or object
 form, or any Derivative Work, to anyone.
 
 7.2 Modified and Unmodified Copies. Section 7.1 applies equally to Unmodified
 and Modified copies and to Builds that You produce (including binaries,
-containers, and installers).
+containers, and installers), subject to Section 4.8 and Sections 7.4 through
+7.7.
 
 7.3 Mirrors, Registries, and Packages. Without limiting Section 7.1, You must
 not publish the Software or a Build of it on a package registry, container
 registry, or application store; create or maintain a publicly accessible
 Mirror, archive, or snapshot; or host a copy in a public repository other than
-a Contribution Fork permitted by Section 5.3.
+a Contribution Fork permitted by Section 5.3. This Section does not prohibit
+distributing Your Product with the Software embedded as permitted by Section
+4.8 (including through application stores), but Section 4.8(c) still applies.
 
 7.4 Exceptions. The following are not prohibited by this Section 7: (a)
 Distribution by the Licensor and its authorized agents through Official
 Channels; (b) Contribution Forks under Section 5.3; (c) Submitting
 Contributions through Official Contribution Channels; (d) Limited Excerpts
-under Section 3.8; and (e) incidental technical copies made by communications
+under Section 3.8; (e) Embedded Distribution under Section 4.8; and (f) incidental technical copies made by communications
 networks, caches, and hosting providers that store Your access-controlled
 materials, not made for the purpose of making the Software available to
 others.
@@ -437,8 +498,10 @@ Distribution.
 Software, including by link or by build instructions that retrieve it from
 Official Channels, without providing a copy. Each recipient must obtain the
 Software from Official Channels and receives a license directly from the
-Licensor on the terms of this License. A copy obtained from any source other
-than Official Channels or the Licensor carries no license under this License.
+Licensor on the terms of this License, except that recipients of an Embedded
+Distribution are licensed as stated in Section 4.8(e). A copy obtained from any
+source other than Official Channels, the Licensor, or an Embedded Distribution
+carries no license under this License.
 
 7.8 Takedown. If You make an unauthorized copy publicly accessible, You must
 remove it promptly and in any event within [SEVEN (7)] days after notice from
@@ -565,7 +628,7 @@ text under this License's name.
 
 9.7 No Sublicensing. You may not sublicense any right under this License. Any
 purported sublicense is void. Each recipient receives rights directly from the
-Licensor as provided in Section 7.7.
+Licensor as provided in Sections 4.8(e) and 7.7.
 
 9.8 Third-Party Components. Third-Party Components are not licensed under this
 License. Each is governed by its own license, which is described in the file
@@ -620,7 +683,9 @@ copy.
 License and delete all copies of the Software, Builds, and Modifications in
 Your possession or control, except copies that the law requires You to keep.
 Termination of Your rights does not affect any other person who obtained the
-Software directly from the Licensor. The licenses You granted under Sections
+Software directly from the Licensor, or who lawfully received an Embedded
+Distribution before the termination (whose rights arise under Section 4.8(e)).
+The licenses You granted under Sections
 8.3 and 8.4 survive termination.
 
 11.4 Survival. Sections 2.2, 2.5, 6, 7, 8.2 through 8.8, 9, 10, 11.3, 11.4,
@@ -808,7 +873,7 @@ Copyright (c) 2026 ahaduzzamankhan (wolfrs)
 Licensed under the Fluxenite Public Source Commercial License, Version 1.0
 (FPSCL-1.0). This is a source-available license and is NOT an OSI-approved
 open-source license. Use is permitted as described in the License; modification
-for distribution and redistribution are not. See the file LICENSE.
+for distribution and standalone redistribution are not. See the file LICENSE.
 SPDX-License-Identifier: LicenseRef-FPSCL-1.0
 
 ================================================================================
