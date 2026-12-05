@@ -127,7 +127,7 @@ Official Repository.
 "Official Release" means a version of the Software that the Licensor publishes
 through Official Channels as a release or tagged version.
 
-"Official Repository" means [OFFICIAL REPOSITORY URL], and any successor
+"Official Repository" means https://github.com/Ahaduzzamankhan/wolfrs, and any successor
 location that the Licensor designates.
 
 "Official Source" means source code of the Software as published in Official
@@ -245,7 +245,7 @@ internal business purposes, on any number of machines and for any number of
 users, without a per-seat, per-machine, or other fee.
 
 3.8 Limited Excerpts. You may reproduce portions of the source code, of no more
-than [FIFTY (50)] consecutive lines per excerpt, in issue reports, discussions,
+than fifty (50) consecutive lines per excerpt, in issue reports, discussions,
 code reviews, documentation, teaching materials, and academic or journalistic
 works, to the extent reasonably necessary for commentary, criticism, bug
 reporting, teaching, or research, with the Notices required by Section 9.5, and
@@ -335,7 +335,7 @@ Product, provided that:
 (d) Notices. Your Product includes, in its documentation, an "About" or
     "Licenses" screen, or a notices file, the Software's name and copyright
     notice, the Licensor's name, a statement that the Software is licensed
-    under FPSCL-1.0 with a pointer to [OFFICIAL REPOSITORY URL], and the
+    under FPSCL-1.0 with a pointer to https://github.com/Ahaduzzamankhan/wolfrs, and the
     notices of Third-Party Components that accompany the Software;
 
 (e) Recipients. Your terms for Your Product do not claim ownership of the
@@ -400,7 +400,7 @@ and Submit Contributions, and only if You:
     Official Project, and retain all Notices;
 (d) do not invite or encourage others to use or rely on it as a distribution of
     the Software; and
-(e) delete the Contribution Fork or make it non-public within [NINETY (90)]
+(e) delete the Contribution Fork or make it non-public within ninety (90)
     days after the last Contribution Submitted from it is accepted, rejected,
     or withdrawn, or sooner upon the Licensor's written request.
 
@@ -504,7 +504,7 @@ source other than Official Channels, the Licensor, or an Embedded Distribution
 carries no license under this License.
 
 7.8 Takedown. If You make an unauthorized copy publicly accessible, You must
-remove it promptly and in any event within [SEVEN (7)] days after notice from
+remove it promptly and in any event within seven (7) days after notice from
 the Licensor. Compliance does not waive other remedies.
 
 --------------------------------------------------------------------------------
@@ -609,9 +609,7 @@ names of the Software and the Licensor nominatively to identify the Software
 accurately (for example, to state that Your product works with it) and to
 comply with Section 9.5, provided You do not imply endorsement, sponsorship, or
 affiliation, and do not cause confusion. You must not register or use a
-confusingly similar name, mark, or domain name. [TRADEMARK REGISTRATIONS, IF
-ANY - TO BE COMPLETED BY LICENSOR; THIS LICENSE MAKES NO CLAIM OF
-REGISTRATION.]
+confusingly similar name, mark, or domain name. No trademark registration is claimed by this License.
 
 9.5 Attribution and Notices. You must retain all Notices in every copy of the
 Software and every excerpt that You make, including Notices that a Build embeds
@@ -670,7 +668,7 @@ SECTION 11. TERM AND TERMINATION
 automatically if You breach any of its conditions, or under Section 10.3.
 
 11.2 Cure and Reinstatement. If You stop all violating conduct, remove all
-unauthorized copies, and cure the breach within [THIRTY (30)] days after the
+unauthorized copies, and cure the breach within thirty (30) days after the
 earlier of Your becoming aware of it and the Licensor's written notice, Your
 rights are reinstated. If Your rights have already been terminated and
 reinstated under this Section in the preceding twelve (12) months, the
@@ -726,12 +724,7 @@ LOSS OF PROFITS, REVENUE, DATA, GOODWILL, OR BUSINESS INTERRUPTION, ARISING OUT
 OF OR RELATED TO THE SOFTWARE OR THIS LICENSE, UNDER ANY THEORY OF LIABILITY,
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
 
-13.2 TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE TOTAL AGGREGATE
-LIABILITY OF THE LICENSOR AND THE CONTRIBUTORS ARISING OUT OF OR RELATED TO THE
-SOFTWARE OR THIS LICENSE WILL NOT EXCEED [LIABILITY CAP AMOUNT - TO BE
-COMPLETED BY LICENSOR WITH COUNSEL].
-
-13.3 NOTHING IN THIS LICENSE EXCLUDES OR LIMITS LIABILITY THAT CANNOT BE
+13.2 NOTHING IN THIS LICENSE EXCLUDES OR LIMITS LIABILITY THAT CANNOT BE
 EXCLUDED OR LIMITED BY LAW, SUCH AS LIABILITY FOR DEATH OR PERSONAL INJURY
 CAUSED BY NEGLIGENCE, FRAUD, OR WILLFUL MISCONDUCT. THIS SECTION LIMITS ONLY THE
 LIABILITY OF THE LICENSOR AND THE CONTRIBUTORS. IT DOES NOT LIMIT YOUR
@@ -767,19 +760,20 @@ other equitable relief to the extent applicable law permits.
 SECTION 15. GOVERNING LAW AND DISPUTES
 --------------------------------------------------------------------------------
 
-15.1 Governing Law. This License is governed by the laws of [GOVERNING LAW
-JURISDICTION - TO BE COMPLETED BY LICENSOR WITH COUNSEL].
+15.1 Governing Law. This License does not designate a governing-law
+jurisdiction. The applicable law is determined under the ordinary conflict-of-
+laws rules applied by the court or tribunal hearing the dispute.
 
-15.2 Forum. [COURTS OR ARBITRATION FORUM - TO BE COMPLETED BY LICENSOR WITH
-COUNSEL].
+15.2 Forum. This License does not designate an exclusive court or arbitration
+forum. Jurisdiction and venue are determined under the applicable procedural
+and conflict-of-laws rules.
 
 15.3 Consumers. Nothing in this Section deprives a consumer of the mandatory
 protections of the law of the consumer's place of habitual residence.
 
-15.4 Until Completed. Until Sections 15.1 and 15.2 are completed in a published
-version of this License, they state no choice of law or forum, and the
-applicable law and forum are determined under the ordinary rules of the court
-that hears the dispute.
+15.4 No Designated Choice. Sections 15.1 and 15.2 intentionally leave the
+governing law and forum unspecified. Nothing in this Section creates an
+exclusive forum or displaces mandatory rules of applicable law.
 
 --------------------------------------------------------------------------------
 SECTION 16. ADDITIONAL PERMISSIONS
@@ -798,7 +792,7 @@ any other activity.
 conduct, or acceptance of a Contribution is not an additional permission.
 
 16.4 Duration. Unless the permission states otherwise, the Licensor may
-withdraw an additional permission prospectively on at least [NINETY (90)]
+withdraw an additional permission prospectively on at least ninety (90)
 days' notice. A permission granted for a stated term, or stated to be
 irrevocable, is not withdrawn before the end of its term or at all.
 
@@ -833,9 +827,13 @@ all of the business to which Your use relates (by merger, acquisition, or sale
 of assets) that agrees in writing to be bound by this License and notifies the
 Licensor. The Licensor may assign this License and its rights freely.
 
-17.5 Notices. Notices to the Licensor must be sent to the address in Section 18.
-The Licensor may give notice by email to an address known to it, or by posting
-in the Official Repository or on the Licensor's website.
+17.5 Notices. Non-confidential notices and permission requests to the Licensor
+may be submitted through the Official Repository's issue tracker identified in
+Section 18. Do not use public issues for confidential information or security
+reports. The Licensor may give notice by email to an address known to it, or by
+posting in the Official Repository or on the Licensor's website. A permission
+is effective only if it satisfies the Written Permission definition in
+Section 1.
 
 17.6 Interpretation. Headings are for convenience only. "Including" means
 "including without limitation." "Written" includes electronic form. Sections 6
@@ -859,11 +857,12 @@ SECTION 18. CONTACT INFORMATION
 --------------------------------------------------------------------------------
 
 Licensor: ahaduzzamankhan
-Email for notices and permission requests: [EMAIL ADDRESS]
-Postal address: [POSTAL ADDRESS]
-Website: [OFFICIAL WEBSITE URL]
-Official Repository: [OFFICIAL REPOSITORY URL]
-Security reports: [SECURITY CONTACT]
+Email for notices and permission requests: No public email address is designated.
+General inquiries and permission requests: https://github.com/Ahaduzzamankhan/wolfrs/issues
+Postal address: No postal address is designated.
+Website: https://github.com/Ahaduzzamankhan/wolfrs
+Official Repository: https://github.com/Ahaduzzamankhan/wolfrs
+Security reports: Use GitHub's private vulnerability reporting feature for this repository if it is enabled. Do not post sensitive vulnerability details in public issues.
 
 ================================================================================
 APPENDIX A. RECOMMENDED SOURCE-FILE NOTICE
@@ -876,21 +875,3 @@ open-source license. Use is permitted as described in the License; modification
 for distribution and standalone redistribution are not. See the file LICENSE.
 SPDX-License-Identifier: LicenseRef-FPSCL-1.0
 
-================================================================================
-APPENDIX B. PLACEHOLDER REGISTER (REMOVE BEFORE PUBLICATION)
-================================================================================
-
-Each bracketed item below must be completed or deliberately kept by the
-Licensor, with legal review, before publication.
-
-- Copyright holder is set to "ahaduzzamankhan" (2026); confirm this is the correct legal name
-- Official Repository URL and Official Website URL (Section 1)
-- Trademark registrations, if any (Section 9.4); marks list currently "wolfrs"
-- Excerpt length (Section 3.8, default shown)
-- Contribution Fork cleanup period (Section 5.3(e), default shown)
-- Takedown period (Section 7.8, default shown)
-- Cure period (Section 11.2, default shown)
-- Liability cap (Section 13.2)
-- Governing law and forum (Sections 15.1, 15.2)
-- Withdrawal notice period (Section 16.4, default shown)
-- Contact details (Section 18)
