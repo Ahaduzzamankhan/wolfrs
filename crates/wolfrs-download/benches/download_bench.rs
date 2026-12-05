@@ -39,6 +39,7 @@ impl MockServer {
                 let index = path
                     .rsplit('/')
                     .next()
+                    .and_then(|value| value.strip_prefix("artifact-"))
                     .and_then(|value| value.parse::<usize>().ok())
                     .unwrap_or(0)
                     % ARTIFACTS;
