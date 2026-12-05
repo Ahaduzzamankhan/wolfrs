@@ -32,7 +32,7 @@ mode = "custom"
 fail_closed = true
 
 [licenses]
-allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC"]
+allow = ["MIT", "LicenseRef-FPSCL-1.0", "BSD-3-Clause", "ISC"]
 
 [capabilities."openssl-sys"]
 allow_build_script = true

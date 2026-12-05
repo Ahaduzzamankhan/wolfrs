@@ -2,7 +2,7 @@
 
 > **Document Status:** Mandatory Engineering Contract for All AI Coding Agents & Human Contributors  
 > **Project:** WOLFRS (`wolfrs`)  
-> **License:** `Apache-2.0`  
+> **License:** `FPSCL-1.0`  
 > **Companion Documents:** [rules.md](./rules.md), [architecture.md](./architecture.md), [technical-decisions.md](./technical-decisions.md), [research.md](./research.md), [feature.md](./feature.md), [roadmap.md](./roadmap.md)
 
 ---

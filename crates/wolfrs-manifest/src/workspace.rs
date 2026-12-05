@@ -653,7 +653,7 @@ resolver = "3"
 version = "1.2.3"
 edition = "2021"
 rust-version = "1.89"
-license = "Apache-2.0"
+license = "LicenseRef-FPSCL-1.0"
 
 [workspace.dependencies]
 serde = { version = "1.0", default-features = false }
@@ -703,7 +703,10 @@ workspace = true
         assert_eq!(member.package.version, semver::Version::new(1, 2, 3));
         assert_eq!(member.package.edition, Edition::E2021);
         assert_eq!(member.package.rust_version.as_deref(), Some("1.89"));
-        assert_eq!(member.package.license.as_deref(), Some("Apache-2.0"));
+        assert_eq!(
+            member.package.license.as_deref(),
+            Some("LicenseRef-FPSCL-1.0")
+        );
         let serde = member.dependencies.get("serde").expect("serde dependency");
         assert!(serde.optional);
         assert!(serde.features.contains(&"derive".to_owned()));

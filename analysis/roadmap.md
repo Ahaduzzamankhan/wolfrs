@@ -95,7 +95,7 @@ To enforce **honest benchmarking**, every performance claim requires reproducibl
 - **Effort:** `S`
 - **Objective:** Bootstrap the Cargo workspace, 12-crate skeleton (or incremental crate additions starting with core/cli/diagnostics), CI matrix, and core error/CLI framework.
 - **Features:** `FEAT-CLI-001`.
-- **Technical Design:** Initialize `Cargo.toml` workspace with MSRV `1.89`, `Apache-2.0` metadata, `rust-toolchain.toml`, `wolfrs-core` (`WolfError`, `PackageId`, `SourceId`, `TargetTriple`, exit codes), `wolfrs-diagnostics` (human/JSON sink), and `wolfrs-cli` (`clap` parser + `help` + `version`).
+- **Technical Design:** Initialize `Cargo.toml` workspace with MSRV `1.89`, `FPSCL-1.0` (LicenseRef-FPSCL-1.0) metadata, `rust-toolchain.toml`, `wolfrs-core` (`WolfError`, `PackageId`, `SourceId`, `TargetTriple`, exit codes), `wolfrs-diagnostics` (human/JSON sink), and `wolfrs-cli` (`clap` parser + `help` + `version`).
 - **Required Crates:** `wolfrs-cli`, `wolfrs-core`, `wolfrs-diagnostics` (`clap`, `thiserror`, `serde`, `serde_json`, `tracing`).
 - **Dependencies:** Phase 0.
 - **Implementation Tasks:**
@@ -395,7 +395,7 @@ To enforce **honest benchmarking**, every performance claim requires reproducibl
 | ID | Risk | Likelihood | Impact | Mitigation |
 | :--- | :--- | :--- | :--- | :--- |
 | **R1** | Stage 3 native `rustc` backend diverges on obscure `build.rs` or target spec edge cases | High | High | Staged rollout (Cargo delegation in MVP -> `WolfPilot` wrapper in Beta -> opt-in native backend until 100% parity); retain `--backend cargo` fallback |
-| **R2** | `pubgrub` (`MPL-2.0`) license incompatibility concern for `Apache-2.0` downstream consumers | Medium | High | Isolate `pubgrub` strictly inside `wolfrs-resolver` behind an internal trait; conduct formal OSS license audit before Beta/v1.0 binary distribution |
+| **R2** | `pubgrub` (`MPL-2.0`) license incompatibility concern for `FPSCL-1.0` downstream consumers | Medium | High | Isolate `pubgrub` strictly inside `wolfrs-resolver` behind an internal trait; conduct formal OSS license audit before Beta/v1.0 binary distribution |
 | **R3** | OS sandboxing breaks legitimate `build.rs` scripts (`cc`, `pkg-config`, system SDKs) | High | Medium | Provide clear `Default` (warn/opt-in sandbox) vs `Trusted`/`Strict`/`Custom` capability grants (`allow_exec`, `allow_read`) + `wolfrs doctor` diagnostics |
 | **R4** | `WolfPilot` dynamic jobserver interacts poorly with non-jobserver-aware `build.rs` CMake/Ninja subprocesses | Medium | Medium | Monitor total process-tree RSS in `sysinfo` and throttle *new* `rustc` launches early when heavy C/C++ builds spike RAM |
 | **R5** | Windows NTFS 1024-hardlink limit or Defender `ERROR_SHARING_VIOLATION` causes flaky installs | Medium | Medium | Automatic copy/ReFS fallback on `ERROR_TOO_MANY_LINKS` + bounded atomic rename retries |

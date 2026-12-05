@@ -5,7 +5,7 @@
 [![CI](https://github.com/Ahaduzzamankhan/wolfrs/actions/workflows/ci.yml/badge.svg)](https://github.com/Ahaduzzamankhan/wolfrs/actions/workflows/ci.yml)
 [![Release](https://github.com/Ahaduzzamankhan/wolfrs/actions/workflows/release.yml/badge.svg)](https://github.com/Ahaduzzamankhan/wolfrs/actions/workflows/release.yml)
 [![Status: Phase 5 Download Engine](https://img.shields.io/badge/status-phase%205%20download%20engine-blue)](#development-state)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](#license)
+[![License: FPSCL-1.0](https://img.shields.io/badge/license-FPSCL--1.0-blue)](#license)
 [![MSRV: 1.89.0+](https://img.shields.io/badge/MSRV-1.89.0%2B-orange)](#target-platforms--requirements)
 [![Edition 2024](https://img.shields.io/badge/edition-2024-blue)](#target-platforms--requirements)
 [![Rust](https://img.shields.io/badge/Rust-1.89.0-000000?logo=rust)](#target-platforms--requirements)
@@ -52,7 +52,7 @@ It is **not** a thin wrapper around `cargo`: WOLFRS develops independent registr
 - **Lossless editing** — `toml_edit` comments/formatting preserved. 
 - **Cargo v2/v3 resolver** — `pubgrub`, `links`, `cfg`, optional re-feed, `cargo metadata`.
 - **NDJSON + stable codes** — `--message-format=json`, `WOLF-*`, remediation.
-- **MSRV + editions** — `1.89`, `2024`, `Apache-2.0`, 5-platform CI + release.
+- **MSRV + editions** — `1.89`, `2024`, `FPSCL-1.0`, 5-platform CI + release.
 
 *(Advantages describe design; not every item is complete yet — see **Development state**.)*
 
@@ -115,7 +115,7 @@ flowchart TD
 ## Target platforms & requirements
 
 - **Tier-1:** `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`.
-- **MSRV `1.89.0+`, Edition `2024`, `Apache-2.0`.**
+- **MSRV `1.89.0+`, Edition `2024`, `FPSCL-1.0`.**
 - 5-platform CI + `release.yml`.
 
 ---
@@ -144,7 +144,7 @@ See [`CONTRIBUTING.md`](./CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](./CODE_OF_CON
 
 ## License
 
-**Apache-2.0** ([`LICENSE`](./LICENSE)). `pubgrub` is **MPL-2.0**, isolated inside `wolfrs-resolver`, its types not exposed.
+**FPSCL-1.0** (Fluxenite Public Source Commercial License) ([`LICENSE`](./LICENSE)). `pubgrub` is **MPL-2.0**, isolated inside `wolfrs-resolver`, its types not exposed.
 
 ---
 

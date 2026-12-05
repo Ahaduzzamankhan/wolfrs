@@ -32,7 +32,7 @@ Records all non-trivial architectural and engineering decisions for WOLFRS so fu
 
 ### `TD-004` — Isolate `pubgrub` (`MPL-2.0`) Inside `wolfrs-resolver`
 - **Status:** Accepted (Pending pre-v1.0 legal review `OQ-05`)
-- **Context:** `pubgrub` is licensed under `MPL-2.0` whereas WOLFRS is licensed under `Apache-2.0` (`TD-010`).
+- **Context:** `pubgrub` is licensed under `MPL-2.0` whereas WOLFRS is licensed under `FPSCL-1.0` (superseding `TD-010`).
 - **Decision:** Keep all `pubgrub` types and adapter code private inside `wolfrs-resolver` behind an internal `ResolverEngine` trait, never re-exporting `pubgrub` types across crate boundaries.
 - **Consequences:** Simplifies compliance and enables swapping the solver backend without breaking downstream crates if required.
 
@@ -66,11 +66,12 @@ Records all non-trivial architectural and engineering decisions for WOLFRS so fu
 - **Decision:** Standardize on `reqwest` + `rustls` (+ `rustls-platform-verifier`) and minimal `gix` (`gitoxide`).
 - **Consequences:** Clean 5-target builds without system OpenSSL/libgit2 installation.
 
-### `TD-010` — Adopt Apache-2.0 as the Project License
-- **Status:** Accepted
+### `TD-010` — Adopt Apache-2.0 as the Project License (superseded)
+- **Status:** Superseded; the repository owner selected **FPSCL-1.0** (`LicenseRef-FPSCL-1.0`) via the `LICENSE` file.
 - **Context:** Initial project briefing listed `MIT OR Apache-2.0` as a preference; the repository owner explicitly selected **Apache License 2.0** (`Apache-2.0`) when finalizing the repository setup.
 - **Decision:** License WOLFRS under `Apache-2.0` with a root `LICENSE` file and update project manifests/specs accordingly (while continuing to evaluate `pubgrub`'s `MPL-2.0` boundary under `TD-004` / `OQ-05`).
 - **Consequences:** Explicit patent grant under Apache-2.0 Section 3; workspace `Cargo.toml` must declare `license = "Apache-2.0"`.
+- **Superseded by:** the repository owner selected the Fluxenite Public Source Commercial License (`FPSCL-1.0`, `license = "LicenseRef-FPSCL-1.0"`); root `LICENSE` contains the FPSCL-1.0 legal text.
 
 ---
 

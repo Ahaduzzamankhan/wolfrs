@@ -865,7 +865,7 @@ resolver = "3"
 version = "1.2.3"
 edition = "2021"
 rust-version = "1.89"
-license = "Apache-2.0"
+license = "LicenseRef-FPSCL-1.0"
 
 [workspace.dependencies]
 serde = "1.0"

@@ -2,7 +2,7 @@
 
 ## What this is
 
-WOLFRS (`wolfrs`) is a security-first, Cargo-compatible Rust package manager + adaptive build orchestrator + unified developer toolchain. MSRV `1.89.0`, Edition `2024`, `Apache-2.0`. Single `wolfrs` binary (optional `wolf` alias).
+WOLFRS (`wolfrs`) is a security-first, Cargo-compatible Rust package manager + adaptive build orchestrator + unified developer toolchain. MSRV `1.89.0`, Edition `2024`, `FPSCL-1.0` (Fluxenite Public Source Commercial License). Single `wolfrs` binary (optional `wolf` alias).
 
 ## Repository
 
