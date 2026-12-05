@@ -204,6 +204,13 @@ impl DownloadCoordinator {
     ///
     /// Use this for private registries with an internal CA.
     pub fn with_root_certificate_pem(mut self, pem: &[u8]) -> Result<Self, DownloadError> {
+        // `reqwest`'s PEM reader is lenient about trailing or non-PEM bytes, so
+        // require an actual certificate block before accepting the input.
+        if !contains_certificate_block(pem) {
+            return Err(DownloadError::Tls {
+                reason: "PEM input contains no CERTIFICATE block".to_owned(),
+            });
+        }
         reqwest::Certificate::from_pem(pem).map_err(tls_error)?;
         self.root_certificates.push(pem.to_vec());
         self.rebuild_client()?;
@@ -561,6 +568,11 @@ fn client_builder() -> reqwest::ClientBuilder {
                 attempt.stop()
             }
         }))
+}
+
+fn contains_certificate_block(pem: &[u8]) -> bool {
+    const MARKER: &[u8] = b"-----BEGIN CERTIFICATE-----";
+    pem.windows(MARKER.len()).any(|window| window == MARKER)
 }
 
 fn tls_error(source: impl std::fmt::Display) -> DownloadError {
