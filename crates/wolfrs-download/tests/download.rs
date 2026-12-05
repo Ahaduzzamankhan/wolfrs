@@ -397,6 +397,143 @@ async fn cleartext_non_loopback_transport_is_rejected() {
     assert!(matches!(result, Err(DownloadError::Downgrade { .. })));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancellation_token_aborts_streaming_and_removes_part() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut buffer = [0u8; 1024];
+            let _ = stream.read(&mut buffer);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\nx",
+            );
+            let _ = stream.flush();
+            std::thread::sleep(Duration::from_secs(3));
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    });
+    let directory = tempfile::tempdir().expect("tmp");
+    let destination = Arc::new(directory.path().join("artifact.bin"));
+    let part = destination.with_file_name("artifact.bin.part");
+    let coordinator = DownloadCoordinator::with_defaults(2);
+    let token = coordinator.cancellation_token();
+    let url = format!("http://{addr}");
+    let handle = {
+        let coordinator = coordinator.clone();
+        let destination = destination.clone();
+        tokio::spawn(async move {
+            coordinator
+                .download(&url, &"d".repeat(64), &destination)
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    token.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("cancellation must be prompt")
+        .expect("join");
+    assert!(matches!(result, Err(DownloadError::Cancelled { .. })));
+    for _ in 0..20 {
+        if !part.exists() && coordinator.inflight_len().await == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!part.exists());
+    assert_eq!(coordinator.inflight_len().await, 0);
+}
+
+#[tokio::test]
+async fn cleartext_redirect_is_rejected_without_following_it() {
+    let server = MockServer::new(|_| {
+        b"HTTP/1.1 302 Found\r\nLocation: http://example.com/crate.crate\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+    });
+    let directory = tempfile::tempdir().expect("tmp");
+    let destination = directory.path().join("artifact.bin");
+    let coordinator = DownloadCoordinator::with_defaults(1);
+    let result = coordinator
+        .download(&server.url(), &"0".repeat(64), &destination)
+        .await;
+    assert!(matches!(result, Err(DownloadError::Downgrade { .. })));
+    assert_eq!(server.count(), 1, "the cleartext hop must not be requested");
+    assert!(!destination.with_file_name("artifact.bin.part").exists());
+}
+
+#[tokio::test]
+async fn chunked_stream_over_limit_is_rejected_and_part_removed() {
+    fn chunked_response(chunks: &[&[u8]]) -> Vec<u8> {
+        let mut response =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        for chunk in chunks {
+            response.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+            response.extend_from_slice(chunk);
+            response.extend_from_slice(b"\r\n");
+        }
+        response.extend_from_slice(b"0\r\n\r\n");
+        response
+    }
+    let chunk = [b'z'; 1024];
+    let server = MockServer::new(move |_| chunked_response(&[&chunk, &chunk, &chunk]));
+    let directory = tempfile::tempdir().expect("tmp");
+    let destination = directory.path().join("artifact.bin");
+    let coordinator = DownloadCoordinator::with_defaults(1).with_max_content_length(1500);
+    let result = coordinator
+        .download(&server.url(), &"0".repeat(64), &destination)
+        .await;
+    assert!(matches!(result, Err(DownloadError::Oversized { .. })));
+    assert!(!destination.with_file_name("artifact.bin.part").exists());
+}
+
+#[test]
+fn invalid_root_certificate_pem_is_rejected() {
+    let result = DownloadCoordinator::with_defaults(1)
+        .with_root_certificate_pem(b"this is not a certificate");
+    assert!(matches!(result, Err(DownloadError::Tls { .. })));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http2_prior_knowledge_transfer_completes() {
+    let body = b"h2c payload".to_vec();
+    let response_body = body.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind h2");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let mut connection = h2::server::handshake(stream).await.expect("h2 handshake");
+        while let Some(request) = connection.accept().await {
+            let (_request, mut respond) = request.expect("h2 request");
+            let response = http::Response::builder()
+                .status(http::StatusCode::OK)
+                .body(())
+                .expect("response");
+            let mut send = respond.send_response(response, false).expect("headers");
+            send.send_data(bytes::Bytes::from(response_body.clone()), true)
+                .expect("body");
+        }
+    });
+    let directory = tempfile::tempdir().expect("tmp");
+    let destination = directory.path().join("artifact.bin");
+    let coordinator = DownloadCoordinator::with_defaults(1)
+        .with_http2_prior_knowledge()
+        .expect("h2c client");
+    let artifact = coordinator
+        .download(
+            &format!("http://{addr}/artifact"),
+            &sha256_hex(&body),
+            &destination,
+        )
+        .await
+        .expect("h2 transfer");
+    assert_eq!(artifact.size, body.len() as u64);
+    assert_eq!(std::fs::read(&destination).expect("read"), body);
+    server.abort();
+}
+
 fn sha256_hex(data: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();

@@ -5,7 +5,9 @@
 //! backoff + `Retry-After`, streaming dual-hash (SHA-256 + BLAKE3) to a temp
 //! `.part` file, authoritative SHA-256 verification, cancellation `.part`
 //! cleanup, HTTPS-to-HTTP downgrade rejection, and content-length / stream-size
-//! bounds.
+//! bounds. A [`tokio_util::sync::CancellationToken`] aborts transfers without
+//! leaking `.part` files, custom PEM roots extend the platform trust store, and
+//! redirect hops are validated before any request leaves the machine.
 //!
 //! Single-flight semantics: concurrent calls with the same
 //! [`DownloadKey`] share one transfer. Followers wait on a `watch` channel that
@@ -25,6 +27,7 @@ use reqwest::Client;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Semaphore, watch};
+use tokio_util::sync::CancellationToken;
 
 pub use error::{DownloadError, INTEGRITY_MISMATCH, NETWORK, OVERSIZED};
 
@@ -135,17 +138,16 @@ pub struct DownloadCoordinator {
     retry: RetryPolicy,
     max_content_length: u64,
     read_timeout: Duration,
+    shutdown: CancellationToken,
+    http2_prior_knowledge: bool,
+    root_certificates: Vec<Vec<u8>>,
 }
 
 impl DownloadCoordinator {
     /// Creates a coordinator with `max_concurrency` simultaneous transfers.
     #[must_use]
     pub fn new(max_concurrency: usize, retry: RetryPolicy) -> Self {
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .pool_idle_timeout(Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|_| Client::new());
+        let client = client_builder().build().unwrap_or_else(|_| Client::new());
         Self {
             client,
             semaphore: Arc::new(Semaphore::new(max_concurrency.max(1))),
@@ -153,6 +155,9 @@ impl DownloadCoordinator {
             retry,
             max_content_length: 512 * 1024 * 1024,
             read_timeout: Duration::from_secs(60),
+            shutdown: CancellationToken::new(),
+            http2_prior_knowledge: false,
+            root_certificates: Vec::new(),
         }
     }
 
@@ -174,6 +179,57 @@ impl DownloadCoordinator {
     pub fn with_read_timeout(mut self, timeout: Duration) -> Self {
         self.read_timeout = timeout;
         self
+    }
+
+    /// Shares a cancellation token; cancelling it aborts this coordinator's
+    /// transfers and pending retries, removing any `.part` files.
+    #[must_use]
+    pub fn with_cancellation_token(mut self, token: CancellationToken) -> Self {
+        self.shutdown = token;
+        self
+    }
+
+    /// Returns a handle that cancels every transfer started by this coordinator.
+    #[must_use]
+    pub fn cancellation_token(&self) -> CancellationToken {
+        self.shutdown.clone()
+    }
+
+    /// Cancels all in-flight and queued transfers.
+    pub fn cancel(&self) {
+        self.shutdown.cancel();
+    }
+
+    /// Adds a PEM-encoded root certificate on top of the platform trust store.
+    ///
+    /// Use this for private registries with an internal CA.
+    pub fn with_root_certificate_pem(mut self, pem: &[u8]) -> Result<Self, DownloadError> {
+        reqwest::Certificate::from_pem(pem).map_err(tls_error)?;
+        self.root_certificates.push(pem.to_vec());
+        self.rebuild_client()?;
+        Ok(self)
+    }
+
+    /// Negotiates HTTP/2 without TLS (h2c), for loopback registries and tests.
+    ///
+    /// HTTPS connections already offer `h2` through ALPN.
+    pub fn with_http2_prior_knowledge(mut self) -> Result<Self, DownloadError> {
+        self.http2_prior_knowledge = true;
+        self.rebuild_client()?;
+        Ok(self)
+    }
+
+    fn rebuild_client(&mut self) -> Result<(), DownloadError> {
+        let mut builder = client_builder();
+        if self.http2_prior_knowledge {
+            builder = builder.http2_prior_knowledge();
+        }
+        for pem in &self.root_certificates {
+            let certificate = reqwest::Certificate::from_pem(pem).map_err(tls_error)?;
+            builder = builder.add_root_certificate(certificate);
+        }
+        self.client = builder.build().map_err(tls_error)?;
+        Ok(())
     }
 
     /// Number of currently in-flight downloads.
@@ -203,7 +259,10 @@ impl DownloadCoordinator {
         destination: &Path,
     ) -> Result<DownloadArtifact, DownloadError> {
         // Reject HTTPS-to-HTTP downgrade before any request.
-        ensure_transport_allowed(url)?;
+        validate_url_transport(url)?;
+        if self.shutdown.is_cancelled() {
+            return Err(cancelled(url));
+        }
         let key = DownloadKey {
             url: url.to_owned(),
             expected_sha256: expected_sha256.to_ascii_lowercase(),
@@ -230,7 +289,7 @@ impl DownloadCoordinator {
         };
 
         if !leader {
-            return follow(&slot, url, expected_sha256, destination).await;
+            return follow(&slot, url, expected_sha256, destination, &self.shutdown).await;
         }
 
         // Removing the entry on drop covers cancellation (the future being
@@ -257,14 +316,16 @@ impl DownloadCoordinator {
         key: &DownloadKey,
         destination: &Path,
     ) -> Result<DownloadArtifact, DownloadError> {
-        let _permit =
-            self.semaphore
-                .acquire()
-                .await
-                .map_err(|source| DownloadError::Cancelled {
+        let _permit = tokio::select! {
+            biased;
+            _ = self.shutdown.cancelled() => return Err(cancelled(url)),
+            permit = self.semaphore.acquire() => permit.map_err(|source| {
+                DownloadError::Cancelled {
                     url: url.to_owned(),
                     reason: source.to_string(),
-                })?;
+                }
+            })?,
+        };
 
         if let Some(parent) = destination.parent() {
             tokio::fs::create_dir_all(parent)
@@ -306,7 +367,11 @@ impl DownloadCoordinator {
                         return Err(error);
                     }
                     let seed = attempt as u64 ^ key.url.bytes().map(u64::from).sum::<u64>();
-                    tokio::time::sleep(self.retry.delay_for_attempt(attempt - 1, seed)).await;
+                    tokio::select! {
+                        biased;
+                        _ = self.shutdown.cancelled() => return Err(cancelled(url)),
+                        () = tokio::time::sleep(self.retry.delay_for_attempt(attempt - 1, seed)) => {}
+                    }
                 }
             }
         }
@@ -319,22 +384,46 @@ impl DownloadCoordinator {
         expected_sha256: &str,
     ) -> Result<DownloadArtifact, DownloadError> {
         let _ = tokio::fs::remove_file(part_path).await;
+        // Inner guard removes the partial file on every early return below; it
+        // is disarmed only after the SHA-256 matches.
+        let guard = PartGuard::new(part_path.to_path_buf());
         // Headers are bounded by the same idle budget as body reads so a peer
         // that accepts the connection and never answers cannot stall the run.
-        let response = tokio::time::timeout(self.read_timeout, self.client.get(url).send())
-            .await
-            .map_err(|_| DownloadError::Network {
-                url: url.to_owned(),
-                reason: "timeout waiting for response headers".to_owned(),
-                retryable: true,
-            })?
-            .map_err(|source| DownloadError::Network {
-                url: url.to_owned(),
-                reason: source.to_string(),
-                retryable: true,
-            })?;
+        let response = tokio::select! {
+            biased;
+            _ = self.shutdown.cancelled() => return Err(cancelled(url)),
+            result = tokio::time::timeout(self.read_timeout, self.client.get(url).send()) => {
+                result
+                    .map_err(|_| DownloadError::Network {
+                        url: url.to_owned(),
+                        reason: "timeout waiting for response headers".to_owned(),
+                        retryable: true,
+                    })?
+                    .map_err(|source| DownloadError::Network {
+                        url: url.to_owned(),
+                        reason: source.to_string(),
+                        retryable: true,
+                    })?
+            }
+        };
 
         let status = response.status();
+        // The client stops redirects that would leave the validated transport;
+        // turn such a stop into a precise downgrade error.
+        if status.is_redirection() {
+            let target = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| response.url().join(value).ok());
+            if let Some(target) = target
+                && validate_url_transport(target.as_str()).is_err()
+            {
+                return Err(DownloadError::Downgrade {
+                    url: target.to_string(),
+                });
+            }
+        }
         if !status.is_success() {
             let retryable =
                 status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
@@ -348,7 +437,11 @@ impl DownloadCoordinator {
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS
                 && let Some(delay) = retry_after
             {
-                tokio::time::sleep(delay).await;
+                tokio::select! {
+                    biased;
+                    _ = self.shutdown.cancelled() => return Err(cancelled(url)),
+                    () = tokio::time::sleep(delay) => {}
+                }
             }
             return Err(DownloadError::Network {
                 url: url.to_owned(),
@@ -359,7 +452,7 @@ impl DownloadCoordinator {
 
         // Reject HTTPS-to-HTTP downgrade on the redirect target.
         let final_url = response.url().to_string();
-        ensure_transport_allowed(&final_url)?;
+        validate_url_transport(&final_url)?;
         if url.starts_with("https://") && final_url.starts_with("http://") {
             return Err(DownloadError::Downgrade { url: final_url });
         }
@@ -389,13 +482,16 @@ impl DownloadCoordinator {
         let mut stream = response.bytes_stream();
         use tokio_stream::StreamExt;
         loop {
-            let chunk = tokio::time::timeout(self.read_timeout, stream.next())
-                .await
-                .map_err(|_| DownloadError::Network {
-                    url: url.to_owned(),
-                    reason: "read timeout while streaming body".to_owned(),
-                    retryable: true,
-                })?;
+            let chunk = tokio::select! {
+                biased;
+                _ = self.shutdown.cancelled() => return Err(cancelled(url)),
+                result = tokio::time::timeout(self.read_timeout, stream.next()) => result
+                    .map_err(|_| DownloadError::Network {
+                        url: url.to_owned(),
+                        reason: "read timeout while streaming body".to_owned(),
+                        retryable: true,
+                    })?,
+            };
             let Some(chunk) = chunk else { break };
             let chunk = chunk.map_err(|source| DownloadError::Network {
                 url: url.to_owned(),
@@ -404,7 +500,6 @@ impl DownloadCoordinator {
             })?;
             size += chunk.len() as u64;
             if size > self.max_content_length {
-                let _ = tokio::fs::remove_file(part_path).await;
                 return Err(DownloadError::Oversized {
                     url: url.to_owned(),
                     size,
@@ -443,12 +538,41 @@ impl DownloadCoordinator {
             });
         }
 
+        guard.commit();
         Ok(DownloadArtifact {
             path: part_path.to_path_buf(),
             sha256: sha256_hex,
             blake3: blake3_hex,
             size,
         })
+    }
+}
+
+/// Base client: timeouts plus a redirect policy that refuses hops the transport
+/// policy forbids, so a cleartext redirect is never actually requested.
+fn client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if validate_url_transport(attempt.url().as_str()).is_ok() {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+}
+
+fn tls_error(source: impl std::fmt::Display) -> DownloadError {
+    DownloadError::Tls {
+        reason: source.to_string(),
+    }
+}
+
+fn cancelled(url: &str) -> DownloadError {
+    DownloadError::Cancelled {
+        url: url.to_owned(),
+        reason: "cancellation token triggered".to_owned(),
     }
 }
 
@@ -482,20 +606,24 @@ async fn follow(
     url: &str,
     expected_sha256: &str,
     destination: &Path,
+    shutdown: &CancellationToken,
 ) -> Result<DownloadArtifact, DownloadError> {
     let mut receiver = slot.outcome.subscribe();
     loop {
         let state = receiver.borrow_and_update().clone();
         match state {
             SharedOutcome::Running => {
-                receiver
-                    .changed()
-                    .await
-                    .map_err(|_| DownloadError::Network {
-                        url: url.to_owned(),
-                        reason: "shared download ended without a result".to_owned(),
-                        retryable: true,
-                    })?;
+                tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => return Err(cancelled(url)),
+                    changed = receiver.changed() => {
+                        changed.map_err(|_| DownloadError::Network {
+                            url: url.to_owned(),
+                            reason: "shared download ended without a result".to_owned(),
+                            retryable: true,
+                        })?;
+                    }
+                }
             }
             SharedOutcome::Done(Ok(committed)) => {
                 return materialise(&committed, destination, expected_sha256).await;
@@ -574,7 +702,11 @@ fn part_path(destination: &Path) -> PathBuf {
     destination.with_file_name(name)
 }
 
-fn ensure_transport_allowed(url: &str) -> Result<(), DownloadError> {
+/// Rejects cleartext transport for non-loopback hosts.
+///
+/// HTTPS everywhere except loopback, so tests and local registries work while
+/// real artifacts can never be fetched over plain HTTP.
+pub fn validate_url_transport(url: &str) -> Result<(), DownloadError> {
     if url.starts_with("http://") {
         // Only loopback test registries may use cleartext; downgrades are
         // rejected separately.

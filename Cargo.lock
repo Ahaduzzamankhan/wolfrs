@@ -1805,6 +1805,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",
@@ -2327,6 +2328,9 @@ version = "0.1.0-alpha"
 dependencies = [
  "async-trait",
  "blake3",
+ "bytes",
+ "h2",
+ "http",
  "httpdate",
  "reqwest",
  "sha2",
@@ -2334,6 +2338,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "wolfrs-core",
 ]
 

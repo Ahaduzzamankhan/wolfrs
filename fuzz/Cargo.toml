@@ -1,5 +1,5 @@
 [package]
-name = "wolfrs-store-fuzz"
+name = "wolfrs-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
@@ -9,11 +9,26 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+wolfrs-download = { path = "../crates/wolfrs-download" }
 wolfrs-store = { path = "../crates/wolfrs-store" }
 
 [[bin]]
 name = "extract"
 path = "fuzz_targets/extract.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive_path"
+path = "fuzz_targets/archive_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "retry_after"
+path = "fuzz_targets/retry_after.rs"
 test = false
 doc = false
 bench = false

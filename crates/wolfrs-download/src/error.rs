@@ -15,6 +15,8 @@ pub const CANCELLED: ErrorCode = ErrorCode::new(ErrorDomain::Download, 4);
 pub const DOWNGRADE: ErrorCode = ErrorCode::new(ErrorDomain::Download, 5);
 /// Local I/O failure.
 pub const IO: ErrorCode = ErrorCode::new(ErrorDomain::Download, 6);
+/// TLS configuration failure (bad root certificate or backend setup).
+pub const TLS: ErrorCode = ErrorCode::new(ErrorDomain::Download, 7);
 
 /// Failure raised by the download engine.
 #[derive(Debug, Error)]
@@ -72,6 +74,12 @@ pub enum DownloadError {
         #[source]
         source: std::io::Error,
     },
+    /// TLS configuration failure.
+    #[error("TLS configuration error: {reason}")]
+    Tls {
+        /// Reason.
+        reason: String,
+    },
 }
 
 impl DownloadError {
@@ -85,6 +93,7 @@ impl DownloadError {
             Self::Cancelled { .. } => CANCELLED,
             Self::Downgrade { .. } => DOWNGRADE,
             Self::Io { .. } => IO,
+            Self::Tls { .. } => TLS,
         }
     }
 
@@ -95,7 +104,7 @@ impl DownloadError {
             Self::Network { retryable, .. } => *retryable,
             Self::Cancelled { .. } | Self::Oversized { .. } => false,
             Self::Io { .. } => true,
-            Self::IntegrityMismatch { .. } | Self::Downgrade { .. } => false,
+            Self::IntegrityMismatch { .. } | Self::Downgrade { .. } | Self::Tls { .. } => false,
         }
     }
 
@@ -113,6 +122,9 @@ impl DownloadError {
             Self::Cancelled { .. } => Some("Retry; `.part` files are removed on cancellation."),
             Self::Downgrade { .. } => Some("Use HTTPS; HTTPS-to-HTTP downgrades are rejected."),
             Self::Io { .. } => Some("Check permissions and disk space."),
+            Self::Tls { .. } => {
+                Some("Provide a PEM root certificate or use the platform trust store.")
+            }
         }
     }
 }

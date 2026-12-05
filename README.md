@@ -35,7 +35,7 @@ It is **not** a thin wrapper around `cargo`: WOLFRS develops independent registr
 - **Manifest engine** — typed `wolfrs-manifest`, comment-preserving `toml_edit`, workspace globs, `exclude`, `workspace.package`, `workspace.dependencies`, `workspace.lints`, feature validation.
 - **Sparse registry** — `wolfrs info`, `wolfrs search`, `RegistryBackend`, `config.json`, `dl` expansion, `ETag`, `304`, offline cache, HTTPS.
 - **Dependency resolver** — `wolfrs tree`, `wolfrs metadata`, `pubgrub`, `SemverRange`, `links`, optional re-feed, target `cfg`, `cargo metadata` schema subset.
-- **Download engine** — `wolfrs-download`, single-flight, streaming dual SHA-256 + BLAKE3, `.part`, backoff, `Retry-After`, size bounds.
+- **Download engine** — `wolfrs-download`, single-flight, streaming dual SHA-256 + BLAKE3, `.part`, backoff, `Retry-After`, size bounds, cancellation tokens, custom CA roots, HTTP/2.
 - **Content-addressed store** — `wolfrs-store` BLAKE3 CAS, verified archives, SQLite WAL index, `cap-std` confined `.crate` extraction, `File::lock` concurrency, refcount GC, scrubbing.
 - **Security-first** — no `unsafe`, no `.unwrap()` in production, `cargo deny`, `cargo audit`, `rustls`, trust policies, secret redaction, scope isolation.
 - **One CLI** — `wolfrs`, stable `WOLF-*` codes, human + NDJSON `--message-format=json`, `--offline`/`--locked`/`--frozen`, `NotImplemented` for not-yet-shipped commands (never fake success).
@@ -103,7 +103,7 @@ flowchart TD
 | `wolfrs-manifest` | `Cargo.toml`, `Cargo.lock` v3/v4, `toml_edit`, workspaces, scaffolding |
 | `wolfrs-registry` | `RegistryBackend`, `SparseHttpRegistry`, `ETag`, offline |
 | `wolfrs-resolver` | `pubgrub`, `SemverRange`, `Cargo v1/2/3`, `petgraph`, `tree`, `metadata` |
-| `wolfrs-download` | single-flight, dual-hash, `.part`, `Retry-After`, rustls |
+| `wolfrs-download` | single-flight, dual-hash, `.part`, `Retry-After`, cancellation, custom CA, HTTP/2, rustls |
 | `wolfrs-store` | BLAKE3 CAS, SQLite WAL index, `cap-std` extraction, `File::lock`, GC, scrubbing |
 | `wolfrs-diagnostics` | human + NDJSON |
 | `wolfrs-cli` | `clap`, `tokio`, dispatch, `NotImplemented` |
@@ -150,4 +150,4 @@ See [`CONTRIBUTING.md`](./CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](./CODE_OF_CON
 
 ## Development state
 
-**WOLFRS is in active development and not a Cargo replacement yet.** It is currently **Phase 6** (`0.1.0-alpha`): Phases 0–6 implemented to their roadmap scope (workspace/CLI; manifest + hierarchical config; sparse registry; resolver; download engine; content-addressed store). `wolfrs init`, `wolfrs new`, `wolfrs config`, `wolfrs info`, `wolfrs search`, `wolfrs tree`, `wolfrs metadata`, `wolfrs-download`, and `wolfrs-store` work; **`wolfrs build`, `wolfrs check`, `wolfrs run`, `wolfrs test`, `wolfrs add`, `wolfrs publish`, etc. return a structured `NotImplemented` error**, not a working build. `cargo metadata`/`Cargo.lock` are a schema subset, not full parity; the resolver's tree/metadata graph is differential-tested against Cargo on a local workspace, not the 25-crate public corpus. The 10M-execution extraction fuzz gate is not run in CI. This software is **not production-ready**; APIs and on-disk formats may change before `v1.0.0`.
+**WOLFRS is in active development and not a Cargo replacement yet.** It is currently **Phase 6** (`0.1.0-alpha`): Phases 0–6 implemented to their roadmap scope (workspace/CLI; manifest + hierarchical config; sparse registry; resolver; download engine; content-addressed store). `wolfrs init`, `wolfrs new`, `wolfrs config`, `wolfrs info`, `wolfrs search`, `wolfrs tree`, `wolfrs metadata`, `wolfrs-download`, and `wolfrs-store` work; **`wolfrs build`, `wolfrs check`, `wolfrs run`, `wolfrs test`, `wolfrs add`, `wolfrs publish`, etc. return a structured `NotImplemented` error**, not a working build. `cargo metadata`/`Cargo.lock` are a schema subset, not full parity; the resolver's tree/metadata graph is differential-tested against Cargo on a local workspace, not the 25-crate public corpus. Extraction, archive-path and Retry-After fuzz targets exist; the roadmap's 10M-execution gate is not run in CI. This software is **not production-ready**; APIs and on-disk formats may change before `v1.0.0`.
