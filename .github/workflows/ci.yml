@@ -71,6 +71,12 @@ jobs:
         uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
         with:
           tool: nextest
+      - name: Run unit tests (phases 1-7)
+        shell: bash
+        run: |
+          for crate in wolfrs-core wolfrs-diagnostics wolfrs-manifest wolfrs-config wolfrs-registry wolfrs-resolver wolfrs-download wolfrs-store wolfrs-cli; do
+            cargo test -p "$crate" --lib
+          done
       - name: Run workspace tests
         run: cargo nextest run --workspace
       - name: Run documentation tests
