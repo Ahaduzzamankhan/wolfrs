@@ -5,7 +5,7 @@
 [![CI](https://github.com/Ahaduzzamankhan/wolfrs/actions/workflows/ci.yml/badge.svg)](https://github.com/Ahaduzzamankhan/wolfrs/actions/workflows/ci.yml)
 [![Release](https://github.com/Ahaduzzamankhan/wolfrs/actions/workflows/release.yml/badge.svg)](https://github.com/Ahaduzzamankhan/wolfrs/actions/workflows/release.yml)
 [![Status: Phase 5 Download Engine](https://img.shields.io/badge/status-phase%205%20download%20engine-blue)](#development-state)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](#license)
+[![License: FPSCL-1.0](https://img.shields.io/badge/license-FPSCL--1.0-orange)](LICENSE)
 [![MSRV: 1.89.0+](https://img.shields.io/badge/MSRV-1.89.0%2B-orange)](#target-platforms--requirements)
 [![Edition 2024](https://img.shields.io/badge/edition-2024-blue)](#target-platforms--requirements)
 [![Rust](https://img.shields.io/badge/Rust-1.89.0-000000?logo=rust)](#target-platforms--requirements)
