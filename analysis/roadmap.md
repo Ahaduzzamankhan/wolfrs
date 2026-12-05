@@ -230,7 +230,7 @@ To enforce **honest benchmarking**, every performance claim requires reproducibl
   2. Implement materialization backends (`clonefile`, `hardlink`, `copy`) + NTFS 1024-link fallback.
   3. Wire `wolfrs add`, `wolfrs remove`, `wolfrs update`, and `wolfrs install` (project hydration mode).
 - **Unit Tests:** `Cargo.lock` v3/v4 round-trip tests; NTFS hardlink limit error simulation; `toml_edit` transaction rollback tests.
-- **Integration Tests:** Hydrate multi-crate workspace with `wolfrs install`, run `cargo check --locked` -> verify zero lockfile diff and zero network calls.
+- **Integration Tests:** Mock sparse-registry integration tests for `add`/`update`/`install` (manifest+lockfile, range resolution to the highest matching version, `Default` warning / `Strict` block for `build.rs` and `proc-macro` crates) and a `cargo check --locked` acceptance test (offline, zero network, lockfile unchanged).
 - **Security Tests:** Lockfile checksum mismatch vs. registry index must abort with `IntegrityError`; verify `Default` policy warns when `add` introduces `build.rs`/`proc-macro`.
 - **Acceptance Criteria:** `Cargo.lock` produced by `wolfrs` is 100% accepted by `cargo --locked` without diff.
 - **Risks:** Subtle `Cargo.lock` whitespace/ordering differences -> test directly against Cargo's own serialization output.
@@ -239,7 +239,7 @@ To enforce **honest benchmarking**, every performance claim requires reproducibl
 ---
 
 
-- **Status:** lockfile v3/v4 read/write (deterministic sorting, semver version ordering, crates.io source normalization, v3 `[metadata]` preservation, checksum cross-checks), `wolfrs add`/`remove`/`update` (incl. `--precise`, `--dry-run`) and `wolfrs install --project`, and clonefile/hardlink/copy materialization backends are implemented. Still open: NTFS 1024-link fallback, lockfile checksum mismatch abort, strict policy build.rs/proc-macro gating, and multi-version lock parity.
+- **Status:** lockfile v3/v4 read/write (deterministic sorting, semver version ordering, crates.io source normalization, v3 `[metadata]` preservation, checksum cross-checks), `wolfrs add`/`remove`/`update` (incl. `--precise`, `--dry-run`) and `wolfrs install --project`, clonefile/hardlink/copy materialization backends, and trust-policy preflight for `build.rs`/`proc-macro` crates (`Default` warns, `Strict` blocks, checked in `add`, `update`, and `install` via a mock sparse-registry integration suite and unit tests for manifest/archive fact extraction) are implemented. Still open: NTFS 1024-link fallback, lockfile checksum mismatch abort, `--precise` end-to-end, install cold/warm benchmarks, full single-version-per-crate lock parity, and multi-version lock parity.
 ### Phase 8: Cargo Build Integration *(MVP Milestone)*
 - **Effort:** `M`
 - **Objective:** Deliver Stage 1 compilation orchestration (`build`, `check`, `run`, `test`, `bench`, `doc`, `fix`, `clean`) delegating safely to `cargo` using `wolfrs-store`-hydrated offline sources and pre-build trust policy gates.

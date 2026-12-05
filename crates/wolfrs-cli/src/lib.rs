@@ -8,6 +8,7 @@ use clap::Parser;
 mod cli;
 mod dispatch;
 mod output;
+mod policy;
 mod version;
 
 pub use cli::{

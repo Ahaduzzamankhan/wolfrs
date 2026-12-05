@@ -1207,8 +1207,73 @@ fn select_dependency_table(dev: bool, build: bool) -> DependencyTable {
     }
 }
 
+/// Resolves the concrete version for a spec's version requirement.
+///
+/// An exact version requirement pins the version; a range (or no
+/// requirement) selects the highest indexed version that satisfies it.
+async fn resolve_spec_version(
+    registry: Option<&SparseHttpRegistry>,
+    name: &str,
+    requirement: Option<&semver::VersionReq>,
+) -> Result<String, WolfError> {
+    if let Some(req) = requirement
+        && let Ok(version) = semver::Version::parse(&req.to_string())
+    {
+        return Ok(version.to_string());
+    }
+    let registry =
+        registry.ok_or_else(|| cli_failure("registry access is required to choose a version"))?;
+    let entries = registry
+        .fetch_crate_index(name)
+        .await
+        .map_err(WolfError::from)?;
+    let mut candidates: Vec<&IndexVersion> = entries.iter().filter(|entry| !entry.yanked).collect();
+    if let Some(req) = requirement {
+        candidates.retain(|entry| {
+            semver::Version::parse(&entry.vers).is_ok_and(|version| req.matches(&version))
+        });
+    }
+    candidates.sort_by_key(|entry| semver::Version::parse(&entry.vers).ok());
+    candidates
+        .last()
+        .map(|entry| entry.vers.clone())
+        .ok_or_else(|| cli_failure(format!("crate `{name}` has no published versions")))
+}
+
+/// Finds the index entry for one exact crate version.
+async fn find_registry_entry(
+    state: &ProjectState,
+    registry: &SparseHttpRegistry,
+    name: &str,
+    version: &str,
+) -> Result<Option<IndexVersion>, WolfError> {
+    if let Some(entry) = state.versions.get(&(name.to_owned(), version.to_owned())) {
+        return Ok(Some(entry.clone()));
+    }
+    let entries = registry
+        .fetch_crate_index(name)
+        .await
+        .map_err(WolfError::from)?;
+    Ok(entries.into_iter().find(|entry| entry.vers == version))
+}
+
+/// Loads the effective trust policy for policy preflights.
+fn effective_trust_policy(global: &GlobalArgs) -> Result<ConfigTrustPolicy, WolfError> {
+    let config = load_config(global)?;
+    config.trust_policy().map_err(WolfError::from)
+}
+
+/// Maps a policy-inspection failure to a CLI-domain error.
+fn policy_failure(error: crate::policy::PolicyError) -> WolfError {
+    WolfError::for_domain(
+        ErrorCode::new(ErrorDomain::Cli, 3),
+        format!("crate policy check failed: {error}"),
+    )
+}
+
 async fn execute_add(global: &GlobalArgs, args: &AddArgs) -> Result<CommandOutput, WolfError> {
     let state = resolve_project(global, None).await?;
+    let trust_policy = effective_trust_policy(global)?;
     let manifest_path = target_manifest(global, &state)?;
     let original = std::fs::read_to_string(&manifest_path).map_err(|source| {
         WolfError::for_domain(
@@ -1220,6 +1285,7 @@ async fn execute_add(global: &GlobalArgs, args: &AddArgs) -> Result<CommandOutpu
     let mut editor = ManifestEditor::open(&manifest_path).map_err(WolfError::from)?;
     let table = select_dependency_table(args.dev, args.build);
     let mut added = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     for spec in &args.specs {
         let (name, requirement) = parse_spec(spec)?;
         wolfrs_core::PackageName::new(name.clone())
@@ -1242,6 +1308,31 @@ async fn execute_add(global: &GlobalArgs, args: &AddArgs) -> Result<CommandOutpu
                     .map_err(|error| cli_failure(error.to_string()))?
             }
         };
+        // Trust-policy preflight: inspect the crate archive for `build.rs`
+        // and proc-macro usage before the manifest is written.
+        let version =
+            resolve_spec_version(state.registry.as_ref(), &name, Some(&requirement)).await?;
+        if let Some(registry) = state.registry.as_ref()
+            && let Some(entry) = find_registry_entry(&state, registry, &name, &version).await?
+        {
+            match crate::policy::check_registry_crate(registry, &name, &version, &entry.cksum).await
+            {
+                Ok(facts) => match crate::policy::decide(trust_policy, facts.is_unapproved()) {
+                    crate::policy::PolicyDecision::Block => {
+                        return Err(cli_failure(format!(
+                            "crate `{name} {version}` triggers compile-time code execution; trust policy `strict` blocks unapproved build.rs/proc-macro crates"
+                        )));
+                    }
+                    crate::policy::PolicyDecision::Warn => {
+                        warnings.push(format!(
+                            "warning: crate `{name} {version}` triggers compile-time code execution; trust policy `default` allows it with a warning"
+                        ));
+                    }
+                    crate::policy::PolicyDecision::Allow => {}
+                },
+                Err(error) => return Err(policy_failure(error)),
+            }
+        }
         let dependency = Dependency {
             name: name.clone(),
             package: None,
@@ -1280,10 +1371,15 @@ async fn execute_add(global: &GlobalArgs, args: &AddArgs) -> Result<CommandOutpu
     if global.quiet {
         return Ok(CommandOutput::default());
     }
-    Ok(CommandOutput::status(
+    let mut output = CommandOutput::status(
         &format!("added {}", added.join(", ")),
         global.message_format.into(),
-    ))
+    );
+    for warning in &warnings {
+        output.stderr.push_str(warning);
+        output.stderr.push('\n');
+    }
+    Ok(output)
 }
 
 async fn execute_remove(
@@ -1402,6 +1498,7 @@ async fn execute_install(
         return Err(WolfError::not_implemented("wolfrs install <crate>"));
     }
     let _ = (args.project, args.force);
+    let trust_policy = effective_trust_policy(global)?;
     let state = resolve_project(global, None).await?;
     let lock_path = lock_path(&state);
     let previous = Lockfile::load_optional(&lock_path).map_err(WolfError::from)?;
@@ -1421,6 +1518,7 @@ async fn execute_install(
     let coordinator = DownloadCoordinator::with_defaults(8);
     let mut hydrated = 0usize;
     let mut materialized = 0usize;
+    let mut install_warnings: Vec<String> = Vec::new();
     for (name, package) in &state.resolution.packages {
         if state.member_names.contains(name) {
             continue;
@@ -1455,6 +1553,28 @@ async fn execute_install(
                 )
                 .with_source(source)
             })?;
+            // Trust-policy preflight: inspect the crate archive before anything
+            // is stored or extracted.
+            match crate::policy::facts_from_crate_bytes(&bytes) {
+                Ok(facts) => {
+                    if facts.is_unapproved() {
+                        match crate::policy::decide(trust_policy, true) {
+                            crate::policy::PolicyDecision::Block => {
+                                return Err(cli_failure(format!(
+                                    "crate `{name} {version}` triggers compile-time code execution; trust policy `strict` blocks unapproved build.rs/proc-macro crates"
+                                )));
+                            }
+                            crate::policy::PolicyDecision::Warn => {
+                                install_warnings.push(format!(
+                                    "warning: crate `{name} {version}` triggers compile-time code execution; trust policy `default` allows it with a warning"
+                                ));
+                            }
+                            crate::policy::PolicyDecision::Allow => {}
+                        }
+                    }
+                }
+                Err(error) => return Err(policy_failure(error)),
+            }
             let _ = std::fs::remove_file(&destination);
             let (sha256, archive) = store.store_archive(&bytes).map_err(store_failure)?;
             if !sha256.eq_ignore_ascii_case(&entry.cksum) {
@@ -1482,10 +1602,15 @@ async fn execute_install(
     if global.quiet {
         return Ok(CommandOutput::default());
     }
-    Ok(CommandOutput::status(
+    let mut output = CommandOutput::status(
         &format!(
             "hydrated {hydrated} package(s) into the store and materialized {materialized} into target/wolfrs/deps"
         ),
         global.message_format.into(),
-    ))
+    );
+    for warning in &install_warnings {
+        output.stderr.push_str(warning);
+        output.stderr.push('\n');
+    }
+    Ok(output)
 }
