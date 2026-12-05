@@ -236,14 +236,17 @@ fn dependency_to_item(dependency: &Dependency, label: &Path) -> Result<Item, Man
         let version = dependency
             .version
             .as_ref()
-            .map(ToString::to_string)
+            .map(version_to_cargo_text)
             .unwrap_or_default();
         return Ok(Item::Value(Value::from(version)));
     }
 
     let mut table = Table::new();
     if let Some(version) = &dependency.version {
-        let _previous = table.insert("version", Item::Value(Value::from(version.to_string())));
+        let _previous = table.insert(
+            "version",
+            Item::Value(Value::from(version_to_cargo_text(version))),
+        );
     }
     if let Some(package) = &dependency.package {
         let _previous = table.insert(
@@ -288,6 +291,22 @@ fn dependency_to_item(dependency: &Dependency, label: &Path) -> Result<Item, Man
     }
     let _ = label;
     Ok(Item::Table(table))
+}
+
+/// Renders a requirement the way Cargo writes it: `1.0.0` for an exact
+/// caret requirement, the requirement text otherwise.
+fn version_to_cargo_text(requirement: &semver::VersionReq) -> String {
+    if requirement.comparators.len() == 1
+        && requirement.comparators[0].op == semver::Op::Caret
+        && requirement.comparators[0].minor.is_some()
+        && requirement.comparators[0].patch.is_some()
+    {
+        let comparator = &requirement.comparators[0];
+        if let (Some(minor), Some(patch)) = (comparator.minor, comparator.patch) {
+            return format!("{}.{}.{}", comparator.major, minor, patch);
+        }
+    }
+    requirement.to_string()
 }
 
 fn item_from_toml(value: &toml::Value, label: &Path) -> Result<Item, ManifestError> {

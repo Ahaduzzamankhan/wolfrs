@@ -11,10 +11,11 @@ mod output;
 mod version;
 
 pub use cli::{
-    Cli, ColorMode, ConfigArgs, ConfigCommand, ConfigFormat, ConfigGetArgs, ConfigListArgs,
-    ConfigSetArgs, ConfigUnsetArgs, EditionArg, GlobalArgs, InfoArgs, InitArgs, MessageFormatArg,
-    MetadataArgs, NewArgs, OutputFormat, PassThroughArgs, ResourceProfile, ScaffoldArgs,
-    SearchArgs, SelfCommand, StubArgs, TreeArgs, TrustPolicyArg, VcsArg,
+    AddArgs, Cli, ColorMode, ConfigArgs, ConfigCommand, ConfigFormat, ConfigGetArgs,
+    ConfigListArgs, ConfigSetArgs, ConfigUnsetArgs, EditionArg, GlobalArgs, InfoArgs, InitArgs,
+    InstallArgs, MessageFormatArg, MetadataArgs, NewArgs, OutputFormat, PassThroughArgs,
+    RemoveArgs, ResourceProfile, ScaffoldArgs, SearchArgs, SelfCommand, StubArgs, TreeArgs,
+    TrustPolicyArg, UpdateArgs, VcsArg,
 };
 pub use dispatch::{CommandOutput, execute};
 
@@ -95,11 +96,7 @@ mod tests {
 
     /// Commands reserved for later roadmap phases.
     const UNIMPLEMENTED_COMMANDS: &[&[&str]] = &[
-        &["add"],
-        &["remove"],
-        &["install"],
         &["uninstall"],
-        &["update"],
         &["build"],
         &["check"],
         &["run"],

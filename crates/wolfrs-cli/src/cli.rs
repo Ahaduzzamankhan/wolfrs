@@ -415,6 +415,83 @@ pub struct PassThroughArgs {
     pub args: Vec<OsString>,
 }
 
+/// Arguments for `wolfrs add`.
+#[derive(Debug, Args)]
+pub struct AddArgs {
+    /// Dependency specs (`name` or `name@requirement`).
+    #[arg(required = true, value_name = "SPEC")]
+    pub specs: Vec<String>,
+    /// Add to `[dev-dependencies]`.
+    #[arg(long)]
+    pub dev: bool,
+    /// Add to `[build-dependencies]`.
+    #[arg(long)]
+    pub build: bool,
+    /// Mark the dependency optional.
+    #[arg(long)]
+    pub optional: bool,
+    /// Do not enable default features.
+    #[arg(long)]
+    pub no_default_features: bool,
+    /// Features to enable (repeatable or comma separated).
+    #[arg(short = 'F', long, value_delimiter = ',', value_name = "FEATURES")]
+    pub features: Vec<String>,
+}
+
+/// Arguments for `wolfrs remove`.
+#[derive(Debug, Args)]
+pub struct RemoveArgs {
+    /// Dependency names to remove.
+    #[arg(required = true, value_name = "DEP")]
+    pub names: Vec<String>,
+    /// Remove from `[dev-dependencies]`.
+    #[arg(long)]
+    pub dev: bool,
+    /// Remove from `[build-dependencies]`.
+    #[arg(long)]
+    pub build: bool,
+}
+
+/// Arguments for `wolfrs install`.
+#[derive(Debug, Args)]
+pub struct InstallArgs {
+    /// Crates to install as binaries (Beta; not implemented yet).
+    #[arg(value_name = "CRATE")]
+    pub crates: Vec<String>,
+    /// Explicitly hydrate workspace dependencies into the store.
+    #[arg(long)]
+    pub project: bool,
+    /// Install root for binary installs (Beta).
+    #[arg(long, value_name = "DIR")]
+    pub root: Option<PathBuf>,
+    /// Overwrite existing binaries (Beta).
+    #[arg(long)]
+    pub force: bool,
+}
+
+/// Arguments for `wolfrs update`.
+#[derive(Debug, Args)]
+pub struct UpdateArgs {
+    /// Packages to update; empty updates every dependency.
+    #[arg(value_name = "SPEC")]
+    pub specs: Vec<String>,
+    /// Pin a single package to an exact version.
+    #[arg(long, value_name = "VERSION")]
+    pub precise: Option<String>,
+    /// Resolve without consulting locked versions.
+    #[arg(long)]
+    pub aggressive: bool,
+    /// Always resolve the full transitive graph.
+    #[arg(long)]
+    pub recursive: bool,
+    /// Permit SemVer-breaking updates.
+    #[arg(long)]
+    pub breaking: bool,
+    /// Print the result without writing the lockfile.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
 /// All planned top-level commands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -423,15 +500,15 @@ pub enum Command {
     /// Create a new package directory.
     New(NewArgs),
     /// Add dependencies to the manifest.
-    Add(StubArgs),
+    Add(AddArgs),
     /// Remove dependencies from the manifest.
-    Remove(StubArgs),
+    Remove(RemoveArgs),
     /// Hydrate a project or install a binary.
-    Install(StubArgs),
+    Install(InstallArgs),
     /// Uninstall a binary.
     Uninstall(StubArgs),
     /// Update dependency versions.
-    Update(StubArgs),
+    Update(UpdateArgs),
     /// Compile the current package.
     Build(StubArgs),
     /// Check the current package without producing code.

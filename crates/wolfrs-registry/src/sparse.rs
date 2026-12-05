@@ -103,6 +103,12 @@ impl SparseHttpRegistry {
         self.options.offline
     }
 
+    /// Returns the configured index URL (`sparse+https://...`).
+    #[must_use]
+    pub fn index_url(&self) -> &str {
+        &self.options.index_url
+    }
+
     async fn cached(&self, key: &str) -> Result<Option<CacheEntry>, RegistryError> {
         let cache = self.cache.clone();
         let key = key.to_owned();

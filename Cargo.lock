@@ -2288,9 +2288,11 @@ dependencies = [
  "wolfrs-config",
  "wolfrs-core",
  "wolfrs-diagnostics",
+ "wolfrs-download",
  "wolfrs-manifest",
  "wolfrs-registry",
  "wolfrs-resolver",
+ "wolfrs-store",
 ]
 
 [[package]]

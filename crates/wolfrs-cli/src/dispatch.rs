@@ -11,14 +11,19 @@ use wolfrs_config::{
 };
 use wolfrs_core::{ErrorCode, ErrorDomain, REDACTED, WolfError, is_sensitive_key};
 use wolfrs_diagnostics::{MessageFormat, SCHEMA_VERSION};
+use wolfrs_download::DownloadCoordinator;
 use wolfrs_manifest::{
-    ScaffoldOptions, ScaffoldResult, find_project_root, init as scaffold_init, new as scaffold_new,
+    CRATES_IO_SOURCE, Dependency, DependencyTable, LockedPackage, Lockfile, ManifestEditor,
+    ScaffoldOptions, ScaffoldResult, Workspace, dependency_string, find_project_root,
+    init as scaffold_init, new as scaffold_new, normalize_source,
 };
-use wolfrs_registry::{RegistryBackend, SparseHttpRegistry};
+use wolfrs_registry::{IndexVersion, RegistryBackend, SparseHttpRegistry};
+use wolfrs_store::{PackageId, Store};
 
 use crate::cli::{
-    Cli, Command, ConfigArgs, ConfigCommand, ConfigFormat, GlobalArgs, InfoArgs, MetadataArgs,
-    OutputFormat, ResourceProfile, SearchArgs, TreeArgs, TrustPolicyArg,
+    AddArgs, Cli, Command, ConfigArgs, ConfigCommand, ConfigFormat, GlobalArgs, InfoArgs,
+    InstallArgs, MetadataArgs, OutputFormat, RemoveArgs, ResourceProfile, SearchArgs, TreeArgs,
+    TrustPolicyArg, UpdateArgs,
 };
 
 /// Text produced by a completed command.
@@ -69,6 +74,10 @@ pub async fn execute(cli: &Cli) -> Result<CommandOutput, WolfError> {
         Command::Metadata(args) => execute_metadata(&cli.global, args).await,
         Command::Info(args) => execute_info(&cli.global, args).await,
         Command::Search(args) => execute_search(&cli.global, args).await,
+        Command::Add(args) => execute_add(&cli.global, args).await,
+        Command::Remove(args) => execute_remove(&cli.global, args).await,
+        Command::Update(args) => execute_update(&cli.global, args).await,
+        Command::Install(args) => execute_install(&cli.global, args).await,
         command => Err(WolfError::not_implemented(command.label())),
     }
 }
@@ -814,4 +823,669 @@ fn to_index_dep(
             .map(|name| name.as_str().to_owned()),
         public: dependency.public,
     }
+}
+
+/// One resolved project plus every index version consulted, ready for lockfile
+/// generation and store hydration.
+struct ProjectState {
+    workspace: Workspace,
+    resolution: wolfrs_resolver::Resolution,
+    versions: std::collections::BTreeMap<(String, String), IndexVersion>,
+    member_names: std::collections::BTreeSet<String>,
+    registry: Option<SparseHttpRegistry>,
+}
+
+fn cli_failure(message: impl Into<String>) -> WolfError {
+    WolfError::for_domain(ErrorCode::new(ErrorDomain::Cli, 2), message)
+}
+
+fn store_failure(error: wolfrs_store::StoreError) -> WolfError {
+    WolfError::for_domain(ErrorCode::new(ErrorDomain::Store, 1), error.to_string())
+        .with_source(error)
+}
+
+fn lock_failure(message: impl Into<String>) -> WolfError {
+    WolfError::for_domain(ErrorCode::new(ErrorDomain::Store, 2), message)
+        .with_remediation("Run `wolfrs update` without `--locked` to regenerate Cargo.lock.")
+}
+
+/// Resolves the whole workspace, including dev roots, against the registry.
+///
+/// `pin` restricts one crate to an exact version, implementing `update --precise`.
+async fn resolve_project(
+    global: &GlobalArgs,
+    pin: Option<(&str, &str)>,
+) -> Result<ProjectState, WolfError> {
+    const PREFETCH_LIMIT: usize = 2048;
+    const PREFETCH_CONCURRENCY: usize = 8;
+
+    let root = workspace_root(global)?;
+    let workspace = Workspace::discover(&root, wolfrs_manifest::WorkspaceOptions::default())?;
+    if workspace.members.is_empty() {
+        return Err(cli_failure(
+            "no packages were found in this workspace; run `wolfrs init` first",
+        ));
+    }
+    let member_names: std::collections::BTreeSet<String> = workspace
+        .members
+        .iter()
+        .map(|member| member.package.name.as_str().to_owned())
+        .collect();
+
+    let mut snapshot = wolfrs_resolver::Snapshot::new();
+    let mut roots: Vec<wolfrs_resolver::RootDependency> = Vec::new();
+    let local_checksum = "0".repeat(64);
+    for member in &workspace.members {
+        let name = member.package.name.as_str().to_owned();
+        let mut deps = Vec::new();
+        for (dep_name, dependency) in &member.dependencies {
+            deps.push(to_index_dep(dep_name, dependency, None));
+        }
+        for (dep_name, dependency) in &member.build_dependencies {
+            deps.push(to_index_dep(dep_name, dependency, Some("build")));
+        }
+        for (dep_name, dependency) in &member.dev_dependencies {
+            deps.push(to_index_dep(dep_name, dependency, Some("dev")));
+        }
+        snapshot.add(
+            &name,
+            vec![IndexVersion {
+                name: name.clone(),
+                vers: member.package.version.to_string(),
+                deps,
+                cksum: local_checksum.clone(),
+                features: std::collections::BTreeMap::new(),
+                features2: std::collections::BTreeMap::new(),
+                yanked: false,
+                links: member
+                    .manifest
+                    .package
+                    .as_ref()
+                    .and_then(|package| package.links.clone()),
+                rust_version: member.package.rust_version.clone(),
+                v: None,
+            }],
+        );
+        roots.push(wolfrs_resolver::RootDependency {
+            name: name.clone(),
+            package: None,
+            req: semver::VersionReq::STAR,
+            kind: wolfrs_resolver::DependencyKind::Normal,
+            optional: false,
+            default_features: true,
+            features: Vec::new(),
+        });
+        // Cargo locks dev-dependencies of workspace members; resolve them as
+        // roots so their transitive normal/build closure is present.
+        for (dep_name, dependency) in &member.dev_dependencies {
+            if dependency.optional {
+                continue;
+            }
+            roots.push(wolfrs_resolver::RootDependency {
+                name: dep_name.clone(),
+                package: dependency
+                    .package
+                    .as_ref()
+                    .map(|name| name.as_str().to_owned()),
+                req: dependency
+                    .version
+                    .clone()
+                    .unwrap_or(semver::VersionReq::STAR),
+                kind: wolfrs_resolver::DependencyKind::Dev,
+                optional: false,
+                default_features: dependency.default_features,
+                features: dependency.features.clone(),
+            });
+        }
+    }
+
+    let mut queue: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for member in &workspace.members {
+        for dependency in member
+            .dependencies
+            .values()
+            .chain(member.build_dependencies.values())
+            .chain(member.dev_dependencies.values())
+        {
+            let actual = dependency.package_name().to_owned();
+            if member_names.contains(&actual) {
+                continue;
+            }
+            if dependency.version.is_none() && !dependency.workspace {
+                return Err(cli_failure(format!(
+                    "dependency `{actual}` is not a workspace member; only registry dependencies and workspace members are supported in Phase 7"
+                ))
+                .with_remediation(
+                    "Add the package to the workspace or specify a registry version requirement.",
+                ));
+            }
+            queue.insert(actual);
+        }
+    }
+
+    let registry = build_registry(global).ok();
+    let mut versions: std::collections::BTreeMap<(String, String), IndexVersion> =
+        std::collections::BTreeMap::new();
+    let mut seen = member_names.clone();
+    let mut fetched = 0usize;
+    while !queue.is_empty() && fetched < PREFETCH_LIMIT {
+        let Some(registry) = registry.as_ref() else {
+            return Err(cli_failure(
+                "registry access is required to resolve dependencies",
+            ));
+        };
+        let batch: Vec<String> = queue.iter().take(PREFETCH_CONCURRENCY).cloned().collect();
+        for name in &batch {
+            queue.remove(name);
+            seen.insert(name.clone());
+            fetched += 1;
+        }
+        let mut tasks = tokio::task::JoinSet::new();
+        for name in batch {
+            let registry = registry.clone();
+            tasks.spawn(async move {
+                let result = registry.fetch_crate_index(&name).await;
+                (name, result)
+            });
+        }
+        while let Some(joined) = tasks.join_next().await {
+            let Ok((name, result)) = joined else {
+                continue;
+            };
+            let mut entries = result.map_err(WolfError::from)?;
+            if let Some((pin_name, pin_version)) = pin
+                && name == pin_name
+            {
+                entries.retain(|entry| entry.vers == pin_version);
+                if entries.is_empty() {
+                    return Err(cli_failure(format!(
+                        "`{pin_name} {pin_version}` is not present in the registry index"
+                    )));
+                }
+            }
+            for entry in &entries {
+                versions.insert((name.clone(), entry.vers.clone()), entry.clone());
+                for dependency in &entry.deps {
+                    if dependency.optional {
+                        continue;
+                    }
+                    let actual = dependency
+                        .package
+                        .clone()
+                        .unwrap_or_else(|| dependency.name.clone());
+                    if !seen.contains(&actual) && !member_names.contains(&actual) {
+                        queue.insert(actual);
+                    }
+                }
+            }
+            snapshot.add(&name, entries);
+        }
+    }
+
+    let host = wolfrs_core::TargetTriple::host();
+    let msrv = workspace
+        .members
+        .iter()
+        .find(|member| member.path == workspace.root)
+        .and_then(|member| member.package.rust_version.as_deref())
+        .and_then(|text| semver::Version::parse(text).ok());
+    let resolution = wolfrs_resolver::resolve_with_msrv(
+        &snapshot,
+        &roots,
+        wolfrs_resolver::ResolverKind::V3,
+        &host,
+        msrv.as_ref(),
+    )?;
+    Ok(ProjectState {
+        workspace,
+        resolution,
+        versions,
+        member_names,
+        registry,
+    })
+}
+
+fn registry_source(state: &ProjectState) -> String {
+    match &state.registry {
+        Some(registry) => {
+            normalize_source(registry.index_url()).unwrap_or_else(|_| CRATES_IO_SOURCE.to_owned())
+        }
+        None => CRATES_IO_SOURCE.to_owned(),
+    }
+}
+
+/// Builds a deterministic lockfile from a resolved project.
+fn build_lockfile(
+    state: &ProjectState,
+    previous: Option<&Lockfile>,
+) -> Result<Lockfile, WolfError> {
+    let version = previous.map_or(4, |lock| lock.version);
+    let mut lock = Lockfile::new(version).map_err(WolfError::from)?;
+    if version == 3
+        && let Some(previous) = previous
+    {
+        lock.metadata = previous.metadata.clone();
+    }
+    let source = registry_source(state);
+    for (name, package) in &state.resolution.packages {
+        let version = package.version.to_string();
+        let local = state.member_names.contains(name);
+        let mut checksum = None;
+        if !local {
+            let entry = state
+                .versions
+                .get(&(name.clone(), version.clone()))
+                .ok_or_else(|| {
+                    cli_failure(format!(
+                        "registry index has no `{name} {version}` entry needed for Cargo.lock"
+                    ))
+                })?;
+            if let Some(existing) = previous
+                && let Some(previous_package) = existing.package(name, &version)
+                && let Some(previous_checksum) = &previous_package.checksum
+                && !previous_checksum.eq_ignore_ascii_case(&entry.cksum)
+            {
+                return Err(WolfError::for_domain(
+                    ErrorCode::new(ErrorDomain::Store, 3),
+                    format!(
+                        "Cargo.lock checksum for `{name} {version}` does not match the registry index"
+                    ),
+                )
+                .with_remediation("Remove the tampered lockfile entry and regenerate it."));
+            }
+            checksum = Some(entry.cksum.clone());
+        }
+        let mut dependencies: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        for dependency in &package.dependencies {
+            if state.resolution.packages.contains_key(dependency) {
+                dependencies.insert(dependency_string(dependency, None));
+            }
+        }
+        if local
+            && let Some(member) = state
+                .workspace
+                .members
+                .iter()
+                .find(|member| member.package.name.as_str() == name)
+        {
+            for dependency in member
+                .dependencies
+                .values()
+                .chain(member.build_dependencies.values())
+                .chain(member.dev_dependencies.values())
+            {
+                let actual = dependency.package_name();
+                if state.resolution.packages.contains_key(actual) {
+                    dependencies.insert(dependency_string(actual, None));
+                }
+            }
+        }
+        lock.packages.push(LockedPackage {
+            name: name.clone(),
+            version,
+            source: (!local).then(|| source.clone()),
+            checksum,
+            dependencies: dependencies.into_iter().collect(),
+        });
+    }
+    lock.normalize();
+    Ok(lock)
+}
+
+/// Compares a generated lockfile with the file on disk and writes it unless
+/// `--locked` forbids the change.
+fn commit_lockfile(
+    global: &GlobalArgs,
+    path: &Path,
+    lock: &Lockfile,
+) -> Result<Option<String>, WolfError> {
+    let rendered = lock.render();
+    let existing = std::fs::read_to_string(path).ok();
+    if existing.as_deref() == Some(rendered.as_str()) {
+        return Ok(None);
+    }
+    if global.locked || global.frozen {
+        return Err(lock_failure(
+            "Cargo.lock is out of date and `--locked` forbids changing it",
+        ));
+    }
+    lock.save(path).map_err(WolfError::from)?;
+    Ok(Some(rendered))
+}
+
+fn lock_path(state: &ProjectState) -> PathBuf {
+    state.workspace.root.join("Cargo.lock")
+}
+
+fn target_manifest(global: &GlobalArgs, state: &ProjectState) -> Result<PathBuf, WolfError> {
+    if let Some(path) = &global.manifest_path {
+        return Ok(if path.is_dir() {
+            path.join("Cargo.toml")
+        } else {
+            path.clone()
+        });
+    }
+    if state.workspace.members.len() == 1 {
+        return Ok(state.workspace.members[0].manifest_path.clone());
+    }
+    state
+        .workspace
+        .members
+        .iter()
+        .find(|member| member.path == state.workspace.root)
+        .map(|member| member.manifest_path.clone())
+        .ok_or_else(|| {
+            cli_failure("this workspace has several members; pass `--manifest-path` to select one")
+        })
+}
+
+fn parse_spec(spec: &str) -> Result<(String, Option<semver::VersionReq>), WolfError> {
+    let (name, requirement) = match spec.rsplit_once('@') {
+        Some((name, requirement)) if !requirement.is_empty() => (name, Some(requirement)),
+        _ => (spec, None),
+    };
+    if name.is_empty() {
+        return Err(cli_failure(format!("invalid dependency spec `{spec}`")));
+    }
+    let requirement = match requirement {
+        Some(text) => Some(semver::VersionReq::parse(text).map_err(|error| {
+            cli_failure(format!("invalid version requirement `{text}`: {error}"))
+        })?),
+        None => None,
+    };
+    Ok((name.to_owned(), requirement))
+}
+
+fn select_dependency_table(dev: bool, build: bool) -> DependencyTable {
+    if build {
+        DependencyTable::BuildDependencies
+    } else if dev {
+        DependencyTable::DevDependencies
+    } else {
+        DependencyTable::Dependencies
+    }
+}
+
+async fn execute_add(global: &GlobalArgs, args: &AddArgs) -> Result<CommandOutput, WolfError> {
+    let state = resolve_project(global, None).await?;
+    let manifest_path = target_manifest(global, &state)?;
+    let original = std::fs::read_to_string(&manifest_path).map_err(|source| {
+        WolfError::for_domain(
+            ErrorCode::new(ErrorDomain::Manifest, 1),
+            format!("could not read `{}`", manifest_path.display()),
+        )
+        .with_source(source)
+    })?;
+    let mut editor = ManifestEditor::open(&manifest_path).map_err(WolfError::from)?;
+    let table = select_dependency_table(args.dev, args.build);
+    let mut added = Vec::new();
+    for spec in &args.specs {
+        let (name, requirement) = parse_spec(spec)?;
+        wolfrs_core::PackageName::new(name.clone())
+            .map_err(|error| cli_failure(format!("invalid crate name `{name}`: {error}")))?;
+        let requirement = match requirement {
+            Some(requirement) => requirement,
+            None => {
+                let registry = state.registry.as_ref().ok_or_else(|| {
+                    cli_failure("registry access is required to choose a version; pass `name@version` while offline")
+                })?;
+                let versions = registry.fetch_crate_index(&name).await?;
+                let latest = versions
+                    .iter()
+                    .filter(|entry| !entry.yanked)
+                    .max_by_key(|entry| semver::Version::parse(&entry.vers).ok())
+                    .ok_or_else(|| {
+                        cli_failure(format!("crate `{name}` has no published versions"))
+                    })?;
+                semver::VersionReq::parse(&latest.vers)
+                    .map_err(|error| cli_failure(error.to_string()))?
+            }
+        };
+        let dependency = Dependency {
+            name: name.clone(),
+            package: None,
+            version: Some(requirement),
+            path: None,
+            git: None,
+            branch: None,
+            tag: None,
+            rev: None,
+            registry: None,
+            workspace: false,
+            optional: args.optional,
+            default_features: !args.no_default_features,
+            features: args.features.clone(),
+            public: false,
+        };
+        editor
+            .set_dependency(table, &name, &dependency)
+            .map_err(WolfError::from)?;
+        added.push(name);
+    }
+
+    editor.save().map_err(WolfError::from)?;
+    let outcome = async {
+        let state = resolve_project(global, None).await?;
+        let previous = Lockfile::load_optional(lock_path(&state)).map_err(WolfError::from)?;
+        let lock = build_lockfile(&state, previous.as_ref())?;
+        commit_lockfile(global, &lock_path(&state), &lock)?;
+        Ok::<(), WolfError>(())
+    }
+    .await;
+    if let Err(error) = outcome {
+        let _ = std::fs::write(&manifest_path, original);
+        return Err(error);
+    }
+    if global.quiet {
+        return Ok(CommandOutput::default());
+    }
+    Ok(CommandOutput::status(
+        &format!("added {}", added.join(", ")),
+        global.message_format.into(),
+    ))
+}
+
+async fn execute_remove(
+    global: &GlobalArgs,
+    args: &RemoveArgs,
+) -> Result<CommandOutput, WolfError> {
+    let state = resolve_project(global, None).await?;
+    let manifest_path = target_manifest(global, &state)?;
+    let original = std::fs::read_to_string(&manifest_path).map_err(|source| {
+        WolfError::for_domain(
+            ErrorCode::new(ErrorDomain::Manifest, 1),
+            format!("could not read `{}`", manifest_path.display()),
+        )
+        .with_source(source)
+    })?;
+    let mut editor = ManifestEditor::open(&manifest_path).map_err(WolfError::from)?;
+    let tables: Vec<DependencyTable> = if args.dev || args.build {
+        vec![select_dependency_table(args.dev, args.build)]
+    } else {
+        vec![
+            DependencyTable::Dependencies,
+            DependencyTable::DevDependencies,
+            DependencyTable::BuildDependencies,
+        ]
+    };
+    let mut removed = Vec::new();
+    for name in &args.names {
+        let mut found = false;
+        for table in &tables {
+            if editor
+                .remove_dependency(*table, name)
+                .map_err(WolfError::from)?
+            {
+                found = true;
+            }
+        }
+        if found {
+            removed.push(name.clone());
+        } else {
+            return Err(cli_failure(format!(
+                "`{name}` is not a dependency in `{}`",
+                manifest_path.display()
+            )));
+        }
+    }
+    editor.save().map_err(WolfError::from)?;
+    let outcome = async {
+        let state = resolve_project(global, None).await?;
+        let previous = Lockfile::load_optional(lock_path(&state)).map_err(WolfError::from)?;
+        let lock = build_lockfile(&state, previous.as_ref())?;
+        commit_lockfile(global, &lock_path(&state), &lock)?;
+        Ok::<(), WolfError>(())
+    }
+    .await;
+    if let Err(error) = outcome {
+        let _ = std::fs::write(&manifest_path, original);
+        return Err(error);
+    }
+    if global.quiet {
+        return Ok(CommandOutput::default());
+    }
+    Ok(CommandOutput::status(
+        &format!("removed {}", removed.join(", ")),
+        global.message_format.into(),
+    ))
+}
+
+async fn execute_update(
+    global: &GlobalArgs,
+    args: &UpdateArgs,
+) -> Result<CommandOutput, WolfError> {
+    let pin = match (&args.precise, args.specs.as_slice()) {
+        (Some(version), [name]) => Some((name.as_str(), version.as_str())),
+        (Some(_), _) => {
+            return Err(cli_failure(
+                "`--precise` requires exactly one package specification",
+            ));
+        }
+        (None, _) => None,
+    };
+    let state = resolve_project(global, pin).await?;
+    let path = lock_path(&state);
+    let previous = Lockfile::load_optional(&path).map_err(WolfError::from)?;
+    let lock = build_lockfile(&state, previous.as_ref())?;
+    let changed = previous.as_ref() != Some(&lock);
+    let mut stdout = String::new();
+    if args.dry_run {
+        if changed {
+            stdout.push_str(&lock.render());
+        }
+        return Ok(CommandOutput {
+            stdout,
+            stderr: String::new(),
+        });
+    }
+    commit_lockfile(global, &path, &lock)?;
+    if global.quiet {
+        return Ok(CommandOutput::default());
+    }
+    let message = if changed {
+        format!("updated Cargo.lock ({} packages)", lock.package_count())
+    } else {
+        "Cargo.lock is already up to date".to_owned()
+    };
+    Ok(CommandOutput::status(
+        &message,
+        global.message_format.into(),
+    ))
+}
+
+async fn execute_install(
+    global: &GlobalArgs,
+    args: &InstallArgs,
+) -> Result<CommandOutput, WolfError> {
+    if !args.crates.is_empty() || args.root.is_some() {
+        return Err(WolfError::not_implemented("wolfrs install <crate>"));
+    }
+    let _ = (args.project, args.force);
+    let state = resolve_project(global, None).await?;
+    let lock_path = lock_path(&state);
+    let previous = Lockfile::load_optional(&lock_path).map_err(WolfError::from)?;
+    let lock = build_lockfile(&state, previous.as_ref())?;
+    commit_lockfile(global, &lock_path, &lock)?;
+
+    let store = Store::open(Store::default_root()).map_err(store_failure)?;
+    let home = registry_home();
+    let downloads = home.join("downloads");
+    std::fs::create_dir_all(&downloads).map_err(|source| {
+        WolfError::for_domain(
+            ErrorCode::new(ErrorDomain::Store, 4),
+            format!("could not create `{}`", downloads.display()),
+        )
+        .with_source(source)
+    })?;
+    let coordinator = DownloadCoordinator::with_defaults(8);
+    let mut hydrated = 0usize;
+    let mut materialized = 0usize;
+    for (name, package) in &state.resolution.packages {
+        if state.member_names.contains(name) {
+            continue;
+        }
+        let version = package.version.to_string();
+        let entry = state
+            .versions
+            .get(&(name.clone(), version.clone()))
+            .ok_or_else(|| {
+                cli_failure(format!(
+                    "registry index has no `{name} {version}` entry needed for install"
+                ))
+            })?;
+        let id = PackageId::new(name.clone(), version.clone());
+        let destination = downloads.join(format!("{name}-{version}.crate"));
+        let registry = state
+            .registry
+            .as_ref()
+            .ok_or_else(|| cli_failure("registry access is required to download dependencies"))?;
+        if store.manifest(&id).map_err(store_failure)?.is_none() {
+            let url = registry.download_url(name, &version, &entry.cksum).await?;
+            coordinator
+                .download(&url, &entry.cksum, &destination)
+                .await?;
+            let bytes = std::fs::read(&destination).map_err(|source| {
+                WolfError::for_domain(
+                    ErrorCode::new(ErrorDomain::Store, 5),
+                    format!(
+                        "could not read downloaded archive `{}`",
+                        destination.display()
+                    ),
+                )
+                .with_source(source)
+            })?;
+            let _ = std::fs::remove_file(&destination);
+            let (sha256, archive) = store.store_archive(&bytes).map_err(store_failure)?;
+            if !sha256.eq_ignore_ascii_case(&entry.cksum) {
+                return Err(WolfError::for_domain(
+                    ErrorCode::new(ErrorDomain::Store, 3),
+                    format!("archive checksum mismatch for `{name} {version}`"),
+                ));
+            }
+            store
+                .extract_crate(&archive, &sha256, &id)
+                .map_err(store_failure)?;
+            hydrated += 1;
+        }
+        let target = state
+            .workspace
+            .root
+            .join("target")
+            .join("wolfrs")
+            .join("deps")
+            .join(format!("{name}-{version}"));
+        store.materialize(&id, &target).map_err(store_failure)?;
+        materialized += 1;
+    }
+
+    if global.quiet {
+        return Ok(CommandOutput::default());
+    }
+    Ok(CommandOutput::status(
+        &format!(
+            "hydrated {hydrated} package(s) into the store and materialized {materialized} into target/wolfrs/deps"
+        ),
+        global.message_format.into(),
+    ))
 }

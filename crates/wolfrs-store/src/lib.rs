@@ -134,6 +134,42 @@ pub struct GcReport {
     pub archives_removed: u64,
 }
 
+/// Backend used to place package files into a target directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaterializeBackend {
+    /// macOS APFS copy-on-write clone (`cp -c`, which uses `clonefile`).
+    Clonefile,
+    /// Zero-copy hardlink into the target filesystem.
+    Hardlink,
+    /// Portable byte copy, used across devices and when links are exhausted.
+    Copy,
+}
+
+impl MaterializeBackend {
+    /// Stable spelling used in diagnostics.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Clonefile => "clonefile",
+            Self::Hardlink => "hardlink",
+            Self::Copy => "copy",
+        }
+    }
+}
+
+/// Outcome of materializing one package into a directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterializeReport {
+    /// Materialized package.
+    pub package: PackageId,
+    /// Backend used for the files.
+    pub backend: MaterializeBackend,
+    /// Files written.
+    pub files: usize,
+    /// Logical bytes placed.
+    pub bytes: u64,
+}
+
 /// Scrubbing outcome.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VerifyReport {
@@ -517,6 +553,70 @@ impl Store {
         })?;
         let files = rows.collect::<Result<Vec<_>, _>>()?;
         Ok(if files.is_empty() { None } else { Some(files) })
+    }
+
+    /// Materializes a committed package into `destination` using the platform's
+    /// preferred backend (`clonefile` on macOS, hardlink elsewhere, copy
+    /// fallback).
+    pub fn materialize(
+        &self,
+        package: &PackageId,
+        destination: &Path,
+    ) -> Result<MaterializeReport, StoreError> {
+        self.materialize_with(package, destination, None)
+    }
+
+    /// [`Self::materialize`] with an explicitly forced backend, used to test
+    /// the copy and hardlink paths on every platform.
+    pub fn materialize_with(
+        &self,
+        package: &PackageId,
+        destination: &Path,
+        backend: Option<MaterializeBackend>,
+    ) -> Result<MaterializeReport, StoreError> {
+        let manifest = self
+            .manifest(package)?
+            .ok_or_else(|| StoreError::UnknownPackage {
+                name: package.name.clone(),
+                version: package.version.clone(),
+            })?;
+        fs::create_dir_all(destination).map_err(|source| StoreError::io(destination, source))?;
+        let preferred = backend.unwrap_or_else(preferred_materialize_backend);
+        let mut used = preferred;
+        let mut bytes = 0u64;
+        for file in &manifest {
+            // The manifest is store-owned, but re-validate anyway so a corrupted
+            // index can never steer a write outside the destination.
+            let components = validate_entry_path(Path::new(&file.path))?;
+            let mut target = destination.to_path_buf();
+            for component in &components {
+                target.push(component);
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|source| StoreError::io(parent, source))?;
+            }
+            if target.exists() {
+                let _ = fs::remove_file(&target);
+            }
+            let source = self.blob_path(&file.blob)?;
+            if !source.is_file() {
+                return Err(StoreError::Io {
+                    path: source,
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "blob is missing from the content-addressed store",
+                    ),
+                });
+            }
+            used = materialize_file(&source, &target, preferred)?;
+            bytes += file.size;
+        }
+        Ok(MaterializeReport {
+            package: package.clone(),
+            backend: used,
+            files: manifest.len(),
+            bytes,
+        })
     }
 
     /// All committed packages with their archive checksums.
@@ -915,6 +1015,57 @@ fn restrict_read_only(_path: &Path) -> Result<(), StoreError> {
     // Windows read-only attributes would block store GC; digests are verified
     // by `verify` instead.
     Ok(())
+}
+
+/// Preferred materialization backend for this host.
+#[must_use]
+pub fn preferred_materialize_backend() -> MaterializeBackend {
+    if cfg!(target_os = "macos") {
+        MaterializeBackend::Clonefile
+    } else {
+        MaterializeBackend::Hardlink
+    }
+}
+
+fn materialize_file(
+    source: &Path,
+    target: &Path,
+    preferred: MaterializeBackend,
+) -> Result<MaterializeBackend, StoreError> {
+    if preferred == MaterializeBackend::Clonefile && clone_file(source, target).is_ok() {
+        return Ok(MaterializeBackend::Clonefile);
+    }
+    if preferred != MaterializeBackend::Copy && fs::hard_link(source, target).is_ok() {
+        return Ok(MaterializeBackend::Hardlink);
+    }
+    fs::copy(source, target).map_err(|source_error| StoreError::io(target, source_error))?;
+    restrict_read_only(target)?;
+    Ok(MaterializeBackend::Copy)
+}
+
+#[cfg(target_os = "macos")]
+fn clone_file(source: &Path, target: &Path) -> std::io::Result<()> {
+    // `cp -c` invokes `clonefile` without unsafe FFI. It degrades to a normal
+    // copy on filesystems without clone support, which the caller still counts
+    // as a successful clone; content is identical either way.
+    let status = std::process::Command::new("/bin/cp")
+        .arg("-c")
+        .arg(source)
+        .arg(target)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("clonefile failed"))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clone_file(_source: &Path, _target: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "clonefile is only available on macOS",
+    ))
 }
 
 fn collect_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), StoreError> {

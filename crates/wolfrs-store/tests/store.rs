@@ -11,7 +11,9 @@ use std::process::Command;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use wolfrs_store::{ExtractLimits, PackageId, Store, StoreError, validate_entry_path};
+use wolfrs_store::{
+    ExtractLimits, MaterializeBackend, PackageId, Store, StoreError, validate_entry_path,
+};
 
 fn gzip(tar: Vec<u8>) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -373,4 +375,92 @@ fn ten_processes_extract_the_same_package_without_corruption() {
     let report = reopened.verify().expect("verify");
     assert_eq!(report.verified, 3);
     assert!(report.corrupt.is_empty());
+}
+
+#[test]
+fn materializes_a_package_with_hardlink_and_copy_backends() {
+    let directory = tempfile::tempdir().expect("temp");
+    let store = Store::open(directory.path().join("store")).expect("store");
+    let bytes = demo_archive();
+    let (sha256, path) = store.store_archive(&bytes).expect("archive");
+    let package = package("demo", "1.0.0");
+    store
+        .extract_crate(&path, &sha256, &package)
+        .expect("extract");
+
+    for backend in [MaterializeBackend::Hardlink, MaterializeBackend::Copy] {
+        let destination = directory
+            .path()
+            .join(format!("materialized-{}", backend.as_str()));
+        let report = store
+            .materialize_with(&package, &destination, Some(backend))
+            .expect("materialize");
+        assert_eq!(report.backend, backend);
+        let manifest = store
+            .manifest(&package)
+            .expect("manifest")
+            .expect("committed manifest");
+        assert_eq!(report.files, manifest.len());
+        assert_eq!(
+            report.bytes,
+            manifest.iter().map(|file| file.size).sum::<u64>()
+        );
+        assert_eq!(
+            fs::read(destination.join("src/lib.rs")).expect("lib"),
+            b"pub fn demo() -> u8 { 1 }\n"
+        );
+        assert_eq!(
+            fs::read(destination.join("Cargo.toml")).expect("manifest"),
+            b"[package]\nname = \"demo\"\n"
+        );
+    }
+
+    // Re-materializing replaces existing files instead of failing.
+    let destination = directory.path().join("repeat");
+    store.materialize(&package, &destination).expect("first");
+    store.materialize(&package, &destination).expect("second");
+    assert_eq!(
+        fs::read(destination.join("README.md")).expect("readme"),
+        b"# demo\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn hardlink_backend_shares_the_blob_inode() {
+    use std::os::unix::fs::MetadataExt;
+
+    let directory = tempfile::tempdir().expect("temp");
+    let store = Store::open(directory.path().join("store")).expect("store");
+    let bytes = demo_archive();
+    let (sha256, path) = store.store_archive(&bytes).expect("archive");
+    let package = package("demo", "1.0.0");
+    let extraction = store
+        .extract_crate(&path, &sha256, &package)
+        .expect("extract");
+    let destination = directory.path().join("hardlinked");
+    store
+        .materialize_with(&package, &destination, Some(MaterializeBackend::Hardlink))
+        .expect("materialize");
+    let lib = extraction
+        .files
+        .iter()
+        .find(|file| file.path == "src/lib.rs")
+        .expect("lib entry");
+    let blob = store.blob_path(&lib.blob).expect("blob path");
+    let target = destination.join("src/lib.rs");
+    assert_eq!(
+        fs::metadata(blob).expect("blob metadata").ino(),
+        fs::metadata(target).expect("target metadata").ino()
+    );
+}
+
+#[test]
+fn materializing_an_unknown_package_fails() {
+    let directory = tempfile::tempdir().expect("temp");
+    let store = Store::open(directory.path().join("store")).expect("store");
+    let error = store
+        .materialize(&package("missing", "0.0.1"), &directory.path().join("out"))
+        .expect_err("unknown package");
+    assert!(matches!(error, StoreError::UnknownPackage { .. }));
 }

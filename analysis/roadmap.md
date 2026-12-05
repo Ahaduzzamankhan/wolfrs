@@ -238,6 +238,8 @@ To enforce **honest benchmarking**, every performance claim requires reproducibl
 
 ---
 
+
+- **Status:** lockfile v3/v4 read/write (deterministic sorting, semver version ordering, crates.io source normalization, v3 `[metadata]` preservation, checksum cross-checks), `wolfrs add`/`remove`/`update` (incl. `--precise`, `--dry-run`) and `wolfrs install --project`, and clonefile/hardlink/copy materialization backends are implemented. Still open: NTFS 1024-link fallback, lockfile checksum mismatch abort, strict policy build.rs/proc-macro gating, and multi-version lock parity.
 ### Phase 8: Cargo Build Integration *(MVP Milestone)*
 - **Effort:** `M`
 - **Objective:** Deliver Stage 1 compilation orchestration (`build`, `check`, `run`, `test`, `bench`, `doc`, `fix`, `clean`) delegating safely to `cargo` using `wolfrs-store`-hydrated offline sources and pre-build trust policy gates.
