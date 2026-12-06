@@ -2274,6 +2274,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "wolfrs-build"
+version = "0.1.0-alpha"
+dependencies = [
+ "flate2",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "wolfrs-core",
+ "wolfrs-store",
+]
+
+[[package]]
 name = "wolfrs-cli"
 version = "0.1.0-alpha"
 dependencies = [
@@ -2288,6 +2303,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "wolfrs-build",
  "wolfrs-config",
  "wolfrs-core",
  "wolfrs-diagnostics",
@@ -2295,6 +2311,7 @@ dependencies = [
  "wolfrs-manifest",
  "wolfrs-registry",
  "wolfrs-resolver",
+ "wolfrs-security",
  "wolfrs-store",
 ]
 
@@ -2395,6 +2412,18 @@ dependencies = [
  "wolfrs-core",
  "wolfrs-manifest",
  "wolfrs-registry",
+]
+
+[[package]]
+name = "wolfrs-security"
+version = "0.1.0-alpha"
+dependencies = [
+ "flate2",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "wolfrs-config",
 ]
 
 [[package]]

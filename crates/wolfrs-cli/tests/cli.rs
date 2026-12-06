@@ -53,19 +53,19 @@ fn version_prints_semver_and_build_metadata() {
 
 #[test]
 fn unimplemented_commands_fail_explicitly() {
-    let output = wolfrs().arg("build").output().expect("build should run");
+    let output = wolfrs().arg("audit").output().expect("audit should run");
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8(output.stderr).expect("stderr is utf-8");
     assert!(stderr.contains("error[WOLF-CLI-001]"));
-    assert!(stderr.contains("`wolfrs build` is not implemented yet"));
+    assert!(stderr.contains("`wolfrs audit` is not implemented yet"));
 }
 
 #[test]
 fn json_mode_emits_ndjson_on_stdout() {
     let output = wolfrs()
-        .args(["--message-format", "json", "build"])
+        .args(["--message-format", "json", "audit"])
         .output()
-        .expect("build should run");
+        .expect("audit should run");
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stderr.is_empty());
 
@@ -107,12 +107,12 @@ fn conflicting_global_flags_are_rejected() {
 #[test]
 fn pass_through_arguments_are_accepted_after_double_dash() {
     let output = wolfrs()
-        .args(["run", "--", "--nocapture", "-q"])
+        .args(["fmt", "--", "--check"])
         .output()
         .expect("command should run");
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8(output.stderr).expect("stderr is utf-8");
-    assert!(stderr.contains("`wolfrs run` is not implemented yet"));
+    assert!(stderr.contains("`wolfrs fmt` is not implemented yet"));
 }
 
 #[test]

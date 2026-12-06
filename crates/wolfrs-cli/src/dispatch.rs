@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Map, Value as JsonValue, json};
+use wolfrs_build::{
+    BuildOptions, CargoCommand, CargoRunner, SourceReplacement, VendorPackage,
+    vendor as vendor_tree, vendor_dir,
+};
 use wolfrs_config::{
     CONFIG_IO, Config, ConfigError, ConfigLoader, ResourceProfile as ConfigResourceProfile,
     TrustPolicy as ConfigTrustPolicy, parse_value, project_config_path, remove_value,
@@ -18,12 +22,13 @@ use wolfrs_manifest::{
     init as scaffold_init, new as scaffold_new, normalize_source,
 };
 use wolfrs_registry::{IndexVersion, RegistryBackend, SparseHttpRegistry};
+use wolfrs_security::{CompileTimeFacts, TrustPolicyEngine};
 use wolfrs_store::{PackageId, Store};
 
 use crate::cli::{
-    AddArgs, Cli, Command, ConfigArgs, ConfigCommand, ConfigFormat, GlobalArgs, InfoArgs,
-    InstallArgs, MetadataArgs, OutputFormat, RemoveArgs, ResourceProfile, SearchArgs, TreeArgs,
-    TrustPolicyArg, UpdateArgs,
+    AddArgs, BuildArgs, Cli, Command, ConfigArgs, ConfigCommand, ConfigFormat, GlobalArgs,
+    InfoArgs, InstallArgs, MetadataArgs, OutputFormat, RemoveArgs, ResourceProfile, SearchArgs,
+    TreeArgs, TrustPolicyArg, UpdateArgs,
 };
 
 /// Text produced by a completed command.
@@ -37,6 +42,8 @@ pub struct CommandOutput {
     pub stdout: String,
     /// Human-oriented status messages.
     pub stderr: String,
+    /// Process exit code the command reports.
+    pub exit_code: u8,
 }
 
 impl CommandOutput {
@@ -45,6 +52,7 @@ impl CommandOutput {
             MessageFormat::Human => Self {
                 stdout: String::new(),
                 stderr: format!("{message}\n"),
+                exit_code: 0,
             },
             MessageFormat::Json => Self {
                 stdout: format!(
@@ -56,6 +64,7 @@ impl CommandOutput {
                     })
                 ),
                 stderr: String::new(),
+                exit_code: 0,
             },
         }
     }
@@ -78,6 +87,15 @@ pub async fn execute(cli: &Cli) -> Result<CommandOutput, WolfError> {
         Command::Remove(args) => execute_remove(&cli.global, args).await,
         Command::Update(args) => execute_update(&cli.global, args).await,
         Command::Install(args) => execute_install(&cli.global, args).await,
+        Command::Build(args) => execute_cargo(&cli.global, CargoCommand::Build, args).await,
+        Command::Check(args) => execute_cargo(&cli.global, CargoCommand::Check, args).await,
+        Command::Run(args) => execute_cargo(&cli.global, CargoCommand::Run, args).await,
+        Command::Test(args) => execute_cargo(&cli.global, CargoCommand::Test, args).await,
+        Command::Bench(args) => execute_cargo(&cli.global, CargoCommand::Bench, args).await,
+        Command::Clean(args) => execute_cargo(&cli.global, CargoCommand::Clean, args).await,
+        Command::Fix(args) => execute_cargo(&cli.global, CargoCommand::Fix, args).await,
+        Command::Doc(args) => execute_cargo(&cli.global, CargoCommand::Doc, args).await,
+        Command::Package(args) => execute_cargo(&cli.global, CargoCommand::Package, args).await,
         command => Err(WolfError::not_implemented(command.label())),
     }
 }
@@ -93,6 +111,7 @@ async fn execute_tree(global: &GlobalArgs, args: &TreeArgs) -> Result<CommandOut
     Ok(CommandOutput {
         stdout: graph.render_tree(&resolution, &root),
         stderr: note.map(|text| format!("{text}\n")).unwrap_or_default(),
+        ..CommandOutput::default()
     })
 }
 
@@ -120,6 +139,7 @@ async fn execute_metadata(
     Ok(CommandOutput {
         stdout: rendered,
         stderr: note.map(|text| format!("{text}\n")).unwrap_or_default(),
+        ..CommandOutput::default()
     })
 }
 
@@ -202,6 +222,7 @@ async fn execute_info(global: &GlobalArgs, args: &InfoArgs) -> Result<CommandOut
     Ok(CommandOutput {
         stdout: text,
         stderr: String::new(),
+        ..CommandOutput::default()
     })
 }
 
@@ -218,6 +239,7 @@ async fn execute_search(
     Ok(CommandOutput {
         stdout: text,
         stderr: String::new(),
+        ..CommandOutput::default()
     })
 }
 
@@ -374,6 +396,7 @@ fn config_get(
     Ok(CommandOutput {
         stdout: text,
         stderr: String::new(),
+        ..CommandOutput::default()
     })
 }
 
@@ -420,6 +443,7 @@ fn config_list(global: &GlobalArgs, args: &ConfigArgs) -> Result<CommandOutput, 
     Ok(CommandOutput {
         stdout: text,
         stderr: String::new(),
+        ..CommandOutput::default()
     })
 }
 
@@ -1046,11 +1070,19 @@ async fn resolve_project(
 }
 
 fn registry_source(state: &ProjectState) -> String {
-    match &state.registry {
+    let source = match &state.registry {
         Some(registry) => {
             normalize_source(registry.index_url()).unwrap_or_else(|_| CRATES_IO_SOURCE.to_owned())
         }
         None => CRATES_IO_SOURCE.to_owned(),
+    };
+    if source.starts_with("registry+") || source.starts_with("git+") {
+        source
+    } else {
+        // A git/sparse registry index URL is recorded as a registry source in
+        // `Cargo.lock`; the prefix is what makes it a source id rather than a
+        // bare URL.
+        format!("registry+{source}")
     }
 }
 
@@ -1472,7 +1504,7 @@ async fn execute_update(
         }
         return Ok(CommandOutput {
             stdout,
-            stderr: String::new(),
+            ..CommandOutput::default()
         });
     }
     commit_lockfile(global, &path, &lock)?;
@@ -1499,15 +1531,67 @@ async fn execute_install(
     }
     let _ = (args.project, args.force);
     let trust_policy = effective_trust_policy(global)?;
+    let allowlist = trusted_allowlist(global)?;
     let state = resolve_project(global, None).await?;
     let lock_path = lock_path(&state);
     let previous = Lockfile::load_optional(&lock_path).map_err(WolfError::from)?;
     let lock = build_lockfile(&state, previous.as_ref())?;
     commit_lockfile(global, &lock_path, &lock)?;
 
+    let (store, hydrated, warnings) =
+        hydrate_dependencies(&state, trust_policy, &allowlist).await?;
+    let mut materialized = 0usize;
+    for package in &hydrated {
+        let target = state
+            .workspace
+            .root
+            .join("target")
+            .join("wolfrs")
+            .join("deps")
+            .join(format!("{}-{}", package.id.name, package.id.version));
+        store
+            .materialize(&package.id, &target)
+            .map_err(store_failure)?;
+        materialized += 1;
+    }
+
+    if global.quiet {
+        return Ok(CommandOutput::default());
+    }
+    let downloaded = hydrated.iter().filter(|package| package.downloaded).count();
+    let mut output = CommandOutput::status(
+        &format!(
+            "hydrated {downloaded} package(s) into the store and materialized {materialized} into target/wolfrs/deps"
+        ),
+        global.message_format.into(),
+    );
+    for warning in &warnings {
+        output.stderr.push_str(warning);
+        output.stderr.push('\n');
+    }
+    Ok(output)
+}
+
+/// One hydrated dependency, ready for materialization or vendoring.
+struct HydratedPackage {
+    id: PackageId,
+    checksum: String,
+    downloaded: bool,
+}
+
+/// Ensures every non-member resolved package is verified in the store and
+/// passes the compile-time trust policy before the build tool is invoked.
+///
+/// Packages already in the store are inspected from their extracted files;
+/// packages fetched for the first time are inspected from the verified archive.
+async fn hydrate_dependencies(
+    state: &ProjectState,
+    trust_policy: ConfigTrustPolicy,
+    allowlist: &[String],
+) -> Result<(Store, Vec<HydratedPackage>, Vec<String>), WolfError> {
     let store = Store::open(Store::default_root()).map_err(store_failure)?;
-    let home = registry_home();
-    let downloads = home.join("downloads");
+    let engine = TrustPolicyEngine::new(trust_policy).with_allowlist(allowlist.iter().cloned());
+    let downloads = registry_home().join("downloads");
     std::fs::create_dir_all(&downloads).map_err(|source| {
         WolfError::for_domain(
             ErrorCode::new(ErrorDomain::Store, 4),
@@ -1516,9 +1600,9 @@ async fn execute_install(
         .with_source(source)
     })?;
     let coordinator = DownloadCoordinator::with_defaults(8);
-    let mut hydrated = 0usize;
-    let mut materialized = 0usize;
-    let mut install_warnings: Vec<String> = Vec::new();
+
+    let mut hydrated = Vec::new();
+    let mut warnings = Vec::new();
     for (name, package) in &state.resolution.packages {
         if state.member_names.contains(name) {
             continue;
@@ -1529,17 +1613,18 @@ async fn execute_install(
             .get(&(name.clone(), version.clone()))
             .ok_or_else(|| {
                 cli_failure(format!(
-                    "registry index has no `{name} {version}` entry needed for install"
+                    "registry index has no `{name} {version}` entry needed for this build"
                 ))
             })?;
         let id = PackageId::new(name.clone(), version.clone());
-        let destination = downloads.join(format!("{name}-{version}.crate"));
-        let registry = state
-            .registry
-            .as_ref()
-            .ok_or_else(|| cli_failure("registry access is required to download dependencies"))?;
-        if store.manifest(&id).map_err(store_failure)?.is_none() {
+        let (facts, downloaded) = if store.manifest(&id).map_err(store_failure)?.is_some() {
+            (store_crate_facts(&store, &id)?, false)
+        } else {
+            let registry = state.registry.as_ref().ok_or_else(|| {
+                cli_failure("registry access is required to download dependencies")
+            })?;
             let url = registry.download_url(name, &version, &entry.cksum).await?;
+            let destination = downloads.join(format!("{name}-{version}.crate"));
             coordinator
                 .download(&url, &entry.cksum, &destination)
                 .await?;
@@ -1553,28 +1638,8 @@ async fn execute_install(
                 )
                 .with_source(source)
             })?;
-            // Trust-policy preflight: inspect the crate archive before anything
-            // is stored or extracted.
-            match crate::policy::facts_from_crate_bytes(&bytes) {
-                Ok(facts) => {
-                    if facts.is_unapproved() {
-                        match crate::policy::decide(trust_policy, true) {
-                            crate::policy::PolicyDecision::Block => {
-                                return Err(cli_failure(format!(
-                                    "crate `{name} {version}` triggers compile-time code execution; trust policy `strict` blocks unapproved build.rs/proc-macro crates"
-                                )));
-                            }
-                            crate::policy::PolicyDecision::Warn => {
-                                install_warnings.push(format!(
-                                    "warning: crate `{name} {version}` triggers compile-time code execution; trust policy `default` allows it with a warning"
-                                ));
-                            }
-                            crate::policy::PolicyDecision::Allow => {}
-                        }
-                    }
-                }
-                Err(error) => return Err(policy_failure(error)),
-            }
+            let facts =
+                wolfrs_security::facts_from_crate_bytes(&bytes).map_err(security_failure)?;
             let _ = std::fs::remove_file(&destination);
             let (sha256, archive) = store.store_archive(&bytes).map_err(store_failure)?;
             if !sha256.eq_ignore_ascii_case(&entry.cksum) {
@@ -1586,31 +1651,299 @@ async fn execute_install(
             store
                 .extract_crate(&archive, &sha256, &id)
                 .map_err(store_failure)?;
-            hydrated += 1;
+            (facts, true)
+        };
+        if let Some(warning) = apply_policy(&engine, name, &version, &facts)? {
+            warnings.push(warning);
         }
-        let target = state
-            .workspace
-            .root
-            .join("target")
-            .join("wolfrs")
-            .join("deps")
-            .join(format!("{name}-{version}"));
-        store.materialize(&id, &target).map_err(store_failure)?;
-        materialized += 1;
+        hydrated.push(HydratedPackage {
+            id,
+            checksum: entry.cksum.clone(),
+            downloaded,
+        });
+    }
+    Ok((store, hydrated, warnings))
+}
+
+/// Reads compile-time facts from a package already extracted into the store.
+fn store_crate_facts(store: &Store, package: &PackageId) -> Result<CompileTimeFacts, WolfError> {
+    let missing = || {
+        WolfError::for_domain(
+            ErrorCode::new(ErrorDomain::Store, 1),
+            format!(
+                "package `{} {}` is not hydrated in the store",
+                package.name, package.version
+            ),
+        )
+    };
+    let files = store
+        .manifest(package)
+        .map_err(store_failure)?
+        .ok_or_else(missing)?;
+    let manifest = files
+        .iter()
+        .find(|file| file.path == "Cargo.toml")
+        .ok_or_else(missing)?;
+    let path = store.blob_path(&manifest.blob).map_err(store_failure)?;
+    let text = std::fs::read_to_string(&path).map_err(|source| {
+        WolfError::for_domain(
+            ErrorCode::new(ErrorDomain::Store, 1),
+            format!("could not read `{}`", path.display()),
+        )
+        .with_source(source)
+    })?;
+    let mut facts = wolfrs_security::facts_from_manifest(&text).map_err(security_failure)?;
+    facts.has_build_script =
+        facts.has_build_script || files.iter().any(|file| file.path == "build.rs");
+    Ok(facts)
+}
+
+/// Converts a policy evaluation into a warning or a blocking error.
+fn apply_policy(
+    engine: &TrustPolicyEngine,
+    name: &str,
+    version: &str,
+    facts: &CompileTimeFacts,
+) -> Result<Option<String>, WolfError> {
+    match engine.evaluate(name, facts) {
+        crate::policy::PolicyDecision::Allow => Ok(None),
+        crate::policy::PolicyDecision::Warn => Ok(Some(format!(
+            "warning: crate `{name} {version}` triggers compile-time code execution; trust policy `default` allows it with a warning"
+        ))),
+        crate::policy::PolicyDecision::Block => Err(WolfError::for_domain(
+            ErrorCode::new(ErrorDomain::Security, 1),
+            format!(
+                "crate `{name} {version}` triggers compile-time code execution; trust policy `strict` blocks unapproved build.rs/proc-macro crates"
+            ),
+        )),
+    }
+}
+
+/// Reads the explicit build-time approval list from configuration.
+///
+/// Both `security.trusted-crates = "a,b"` and a TOML array are accepted.
+fn trusted_allowlist(global: &GlobalArgs) -> Result<Vec<String>, WolfError> {
+    let config = load_config(global)?;
+    let Some(entry) = config.get("security.trusted-crates") else {
+        return Ok(Vec::new());
+    };
+    let mut names = Vec::new();
+    match &entry.value {
+        toml::Value::String(text) => {
+            names.extend(text.split(',').map(|name| name.trim().to_owned()));
+        }
+        toml::Value::Array(values) => {
+            names.extend(
+                values
+                    .iter()
+                    .filter_map(|value| value.as_str().map(str::to_owned)),
+            );
+        }
+        _ => {}
+    }
+    names.retain(|name| !name.is_empty());
+    Ok(names)
+}
+
+fn security_failure(error: wolfrs_security::SecurityError) -> WolfError {
+    WolfError::for_domain(ErrorCode::new(ErrorDomain::Security, 1), error.to_string())
+        .with_source(error)
+}
+
+fn build_failure(error: wolfrs_build::BuildError) -> WolfError {
+    WolfError::for_domain(ErrorCode::new(ErrorDomain::Build, 1), error.to_string())
+        .with_source(error)
+}
+
+/// Warns when an existing project Cargo configuration also replaces sources.
+fn source_override_warnings(root: &Path) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for relative in [".cargo/config.toml", ".cargo/config"] {
+        let path = root.join(relative);
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && text.contains("replace-with")
+        {
+            warnings.push(format!(
+                "warning: `{}` defines a source replacement; wolfrs offline source replacement takes precedence for this command",
+                path.display()
+            ));
+        }
+    }
+    warnings
+}
+
+/// Runs one Cargo-delegated build command against the hydrated dependency tree.
+///
+/// The workspace lockfile is regenerated first, dependencies are hydrated and
+/// policy-checked, and only then is `cargo` invoked with `--offline` and an
+/// isolated source-replacement configuration.
+/// Inputs recovered from `Cargo.lock` plus the store for an offline build.
+struct LockHydration {
+    store: Store,
+    hydrated: Vec<HydratedPackage>,
+    warnings: Vec<String>,
+    sources: Vec<String>,
+}
+
+/// Hydrates a build directly from `Cargo.lock` and the store.
+///
+/// This is the zero-registry path used by `--offline`/`--frozen`: every locked
+/// registry package must already be in the store, so no index request or
+/// download is needed. Returns `None` when the lockfile is missing, incomplete,
+/// or the store has not been hydrated, in which case the caller falls back to
+/// normal resolution (which itself reads only the warm index cache offline).
+fn hydrate_from_lock(
+    root: &Path,
+    trust_policy: ConfigTrustPolicy,
+    allowlist: &[String],
+) -> Result<Option<LockHydration>, WolfError> {
+    let path = root.join("Cargo.lock");
+    let Some(lock) = Lockfile::load_optional(&path).map_err(WolfError::from)? else {
+        return Ok(None);
+    };
+    let store = Store::open(Store::default_root()).map_err(store_failure)?;
+    let engine = TrustPolicyEngine::new(trust_policy).with_allowlist(allowlist.iter().cloned());
+    let mut hydrated = Vec::new();
+    let mut warnings = Vec::new();
+    let mut sources: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for package in &lock.packages {
+        let Some(source) = &package.source else {
+            continue;
+        };
+        let Some(checksum) = &package.checksum else {
+            return Ok(None);
+        };
+        let id = PackageId::new(package.name.clone(), package.version.clone());
+        if store.manifest(&id).map_err(store_failure)?.is_none() {
+            return Ok(None);
+        }
+        let facts = store_crate_facts(&store, &id)?;
+        if let Some(warning) = apply_policy(&engine, &package.name, &package.version, &facts)? {
+            warnings.push(warning);
+        }
+        sources.insert(source.clone());
+        hydrated.push(HydratedPackage {
+            id,
+            checksum: checksum.clone(),
+            downloaded: false,
+        });
+    }
+    Ok(Some(LockHydration {
+        store,
+        hydrated,
+        warnings,
+        sources: sources.into_iter().collect(),
+    }))
+}
+
+/// Recreates the vendor tree and its source-replacement configuration.
+fn prepare_offline_sources(
+    root: &Path,
+    store: &Store,
+    hydrated: &[HydratedPackage],
+    sources: &[String],
+) -> Result<Option<PathBuf>, WolfError> {
+    if hydrated.is_empty() {
+        return Ok(None);
+    }
+    let directory = vendor_dir(root);
+    let packages: Vec<VendorPackage> = hydrated
+        .iter()
+        .map(|package| {
+            VendorPackage::new(
+                package.id.name.clone(),
+                package.id.version.clone(),
+                package.checksum.clone(),
+            )
+        })
+        .collect();
+    vendor_tree(store, &directory, &packages).map_err(build_failure)?;
+    let config_path = root
+        .join("target")
+        .join("wolfrs")
+        .join("build")
+        .join("source-replacement.toml");
+    SourceReplacement::new(directory)
+        .write(&config_path, sources)
+        .map_err(build_failure)?;
+    Ok(Some(config_path))
+}
+
+/// Runs one Cargo-delegated build command against the hydrated dependency tree.
+///
+/// The workspace lockfile is regenerated first, dependencies are hydrated and
+/// policy-checked, and only then is `cargo` invoked with `--offline` and an
+/// isolated source-replacement configuration. When `--offline` is requested and
+/// the lockfile plus store are complete, the registry is not consulted at all.
+async fn execute_cargo(
+    global: &GlobalArgs,
+    command: CargoCommand,
+    args: &BuildArgs,
+) -> Result<CommandOutput, WolfError> {
+    let mut cwd = workspace_root(global)?;
+    let mut warnings: Vec<String> = Vec::new();
+    let mut options = BuildOptions {
+        release: args.release,
+        target: args.target.clone(),
+        packages: args.packages.clone(),
+        workspace: args.workspace,
+        features: args.features.clone(),
+        all_features: args.all_features,
+        no_default_features: args.no_default_features,
+        jobs: args.jobs,
+        allow_dirty: args.allow_dirty,
+        offline: true,
+        locked: global.locked || global.frozen,
+        config: None,
+        passthrough: args.passthrough.args.clone(),
+    };
+
+    if command != CargoCommand::Clean {
+        let trust_policy = effective_trust_policy(global)?;
+        let allowlist = trusted_allowlist(global)?;
+        let offline = global.offline || global.frozen;
+
+        let locked = if offline {
+            hydrate_from_lock(&cwd, trust_policy, &allowlist)?
+        } else {
+            None
+        };
+        let (store, hydrated, sources) = match locked {
+            Some(lock) => {
+                warnings.extend(lock.warnings);
+                // The lockfile is authoritative on this path.
+                options.locked = true;
+                (lock.store, lock.hydrated, lock.sources)
+            }
+            None => {
+                let state = resolve_project(global, None).await?;
+                cwd = state.workspace.root.clone();
+                let lock_path = lock_path(&state);
+                let previous = Lockfile::load_optional(&lock_path).map_err(WolfError::from)?;
+                let lock = build_lockfile(&state, previous.as_ref())?;
+                commit_lockfile(global, &lock_path, &lock)?;
+                let (store, hydrated, policy_warnings) =
+                    hydrate_dependencies(&state, trust_policy, &allowlist).await?;
+                warnings.extend(policy_warnings);
+                (store, hydrated, vec![registry_source(&state)])
+            }
+        };
+
+        options.config = prepare_offline_sources(&cwd, &store, &hydrated, &sources)?;
+        warnings.extend(source_override_warnings(&cwd));
     }
 
-    if global.quiet {
-        return Ok(CommandOutput::default());
+    let runner = CargoRunner::new(cwd).with_env("CARGO_NET_OFFLINE", "true");
+    let outcome = runner.run(command, &options).map_err(build_failure)?;
+    let exit_code = outcome.exit_code(command).as_u8();
+    let mut stderr = outcome.stderr;
+    for warning in warnings {
+        stderr.push_str(&warning);
+        stderr.push('\n');
     }
-    let mut output = CommandOutput::status(
-        &format!(
-            "hydrated {hydrated} package(s) into the store and materialized {materialized} into target/wolfrs/deps"
-        ),
-        global.message_format.into(),
-    );
-    for warning in &install_warnings {
-        output.stderr.push_str(warning);
-        output.stderr.push('\n');
-    }
-    Ok(output)
+    Ok(CommandOutput {
+        stdout: outcome.stdout,
+        stderr,
+        exit_code,
+    })
 }

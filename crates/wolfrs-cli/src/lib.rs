@@ -12,7 +12,7 @@ mod policy;
 mod version;
 
 pub use cli::{
-    AddArgs, Cli, ColorMode, ConfigArgs, ConfigCommand, ConfigFormat, ConfigGetArgs,
+    AddArgs, BuildArgs, Cli, ColorMode, ConfigArgs, ConfigCommand, ConfigFormat, ConfigGetArgs,
     ConfigListArgs, ConfigSetArgs, ConfigUnsetArgs, EditionArg, GlobalArgs, InfoArgs, InitArgs,
     InstallArgs, MessageFormatArg, MetadataArgs, NewArgs, OutputFormat, PassThroughArgs,
     RemoveArgs, ResourceProfile, ScaffoldArgs, SearchArgs, SelfCommand, StubArgs, TreeArgs,
@@ -62,7 +62,7 @@ where
                     let written = output::write_and_flush(stdout, &output.stdout)
                         .and_then(|()| output::write_and_flush(stderr, &output.stderr));
                     match written {
-                        Ok(()) => ExitCode::Success.as_u8(),
+                        Ok(()) => output.exit_code,
                         // A closed downstream pipe is ordinary termination.
                         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
                             ExitCode::Success.as_u8()
@@ -98,18 +98,9 @@ mod tests {
     /// Commands reserved for later roadmap phases.
     const UNIMPLEMENTED_COMMANDS: &[&[&str]] = &[
         &["uninstall"],
-        &["build"],
-        &["check"],
-        &["run"],
-        &["test"],
-        &["bench"],
-        &["clean"],
-        &["fix"],
         &["fmt"],
         &["clippy"],
-        &["doc"],
         &["publish"],
-        &["package"],
         &["audit"],
         &["cache"],
         &["analyze"],
@@ -237,7 +228,7 @@ mod tests {
 
     #[test]
     fn json_errors_go_to_stdout() {
-        let (code, stdout, stderr) = run_with(&["--message-format", "json", "build"]);
+        let (code, stdout, stderr) = run_with(&["--message-format", "json", "audit"]);
         assert_eq!(code, ExitCode::Cli.as_u8());
         assert!(stderr.is_empty());
         let event: serde_json::Value =
@@ -250,7 +241,7 @@ mod tests {
 
     #[test]
     fn pass_through_arguments_are_accepted_for_execution_commands() {
-        for command in ["run", "test", "bench", "fmt", "clippy"] {
+        for command in ["fmt", "clippy"] {
             let (code, _stdout, stderr) = run_with(&[command, "--", "--nocapture", "-q"]);
             assert_eq!(code, ExitCode::Cli.as_u8(), "command: {command}");
             assert!(
@@ -262,7 +253,7 @@ mod tests {
 
     #[test]
     fn global_flags_are_accepted_after_the_subcommand() {
-        let (code, stdout, _stderr) = run_with(&["build", "--message-format", "json"]);
+        let (code, stdout, _stderr) = run_with(&["audit", "--message-format", "json"]);
         assert_eq!(code, ExitCode::Cli.as_u8());
         let event: serde_json::Value =
             serde_json::from_str(stdout.trim_end()).expect("valid json event");

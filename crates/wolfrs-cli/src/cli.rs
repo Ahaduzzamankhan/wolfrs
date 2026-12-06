@@ -415,6 +415,41 @@ pub struct PassThroughArgs {
     pub args: Vec<OsString>,
 }
 
+/// Arguments shared by the Cargo-delegated build commands.
+#[derive(Debug, Default, Args)]
+pub struct BuildArgs {
+    /// Build with optimizations.
+    #[arg(short = 'r', long)]
+    pub release: bool,
+    /// Compile for the given target triple.
+    #[arg(long, value_name = "TRIPLE")]
+    pub target: Option<String>,
+    /// Package to operate on (repeatable).
+    #[arg(short = 'p', long = "package", value_name = "SPEC", action = ArgAction::Append)]
+    pub packages: Vec<String>,
+    /// Operate on every workspace member.
+    #[arg(long)]
+    pub workspace: bool,
+    /// Features to enable (repeatable or comma separated).
+    #[arg(short = 'F', long, value_delimiter = ',', value_name = "FEATURES")]
+    pub features: Vec<String>,
+    /// Enable every feature.
+    #[arg(long)]
+    pub all_features: bool,
+    /// Disable default features.
+    #[arg(long)]
+    pub no_default_features: bool,
+    /// Number of parallel compiler jobs.
+    #[arg(short = 'j', long, value_name = "N")]
+    pub jobs: Option<u32>,
+    /// Permit VCS dirtiness for `fix` and `package`.
+    #[arg(long)]
+    pub allow_dirty: bool,
+    /// Arguments forwarded to the program or test binary after `--`.
+    #[command(flatten)]
+    pub passthrough: PassThroughArgs,
+}
+
 /// Arguments for `wolfrs add`.
 #[derive(Debug, Args)]
 pub struct AddArgs {
@@ -510,25 +545,25 @@ pub enum Command {
     /// Update dependency versions.
     Update(UpdateArgs),
     /// Compile the current package.
-    Build(StubArgs),
+    Build(BuildArgs),
     /// Check the current package without producing code.
-    Check(StubArgs),
+    Check(BuildArgs),
     /// Run the current package.
-    Run(PassThroughArgs),
+    Run(BuildArgs),
     /// Run tests.
-    Test(PassThroughArgs),
+    Test(BuildArgs),
     /// Run benchmarks.
-    Bench(PassThroughArgs),
+    Bench(BuildArgs),
     /// Remove build artifacts.
-    Clean(StubArgs),
+    Clean(BuildArgs),
     /// Apply compiler suggestions.
-    Fix(StubArgs),
+    Fix(BuildArgs),
     /// Format source code.
     Fmt(PassThroughArgs),
     /// Run Clippy lints.
     Clippy(PassThroughArgs),
     /// Build documentation.
-    Doc(StubArgs),
+    Doc(BuildArgs),
     /// Display the dependency tree.
     Tree(TreeArgs),
     /// Search a registry.
@@ -538,7 +573,7 @@ pub enum Command {
     /// Publish a package.
     Publish(StubArgs),
     /// Create a distributable package archive.
-    Package(StubArgs),
+    Package(BuildArgs),
     /// Audit dependencies and licenses.
     Audit(StubArgs),
     /// Emit machine-readable workspace metadata.

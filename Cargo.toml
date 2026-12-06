@@ -8,6 +8,8 @@ members = [
     "crates/wolfrs-resolver",
     "crates/wolfrs-download",
     "crates/wolfrs-store",
+    "crates/wolfrs-security",
+    "crates/wolfrs-build",
     "crates/wolfrs-diagnostics",
     "crates/wolfrs-cli",
 ]
@@ -29,6 +31,8 @@ wolfrs-registry = { path = "crates/wolfrs-registry", version = "0.1.0-alpha" }
 wolfrs-resolver = { path = "crates/wolfrs-resolver", version = "0.1.0-alpha" }
 wolfrs-download = { path = "crates/wolfrs-download", version = "0.1.0-alpha" }
 wolfrs-store = { path = "crates/wolfrs-store", version = "0.1.0-alpha" }
+wolfrs-security = { path = "crates/wolfrs-security", version = "0.1.0-alpha" }
+wolfrs-build = { path = "crates/wolfrs-build", version = "0.1.0-alpha" }
 
 async-trait = "0.1"
 blake3 = "1"
