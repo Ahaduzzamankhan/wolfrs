@@ -289,13 +289,19 @@ fn config_global_writes_to_the_user_config() {
 
     project
         .command()
-        .args(["config", "set", "build.linker", "gold", "--global"])
+        .args([
+            "config",
+            "set",
+            "build.target-dir",
+            "shared-target",
+            "--global",
+        ])
         .assert()
         .success();
 
     let user_config = project.wolfrs_home.join("config.toml");
     let text = fs::read_to_string(&user_config).expect("user config");
-    assert!(text.contains("linker = \"gold\""));
+    assert!(text.contains("target-dir = \"shared-target\""));
     assert!(!project.root.join(".wolfrs/config.toml").exists());
 }
 

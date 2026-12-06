@@ -7,10 +7,13 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+wolfrs-config.workspace = true
 wolfrs-core.workspace = true
 wolfrs-store.workspace = true
+rusqlite.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sysinfo.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 

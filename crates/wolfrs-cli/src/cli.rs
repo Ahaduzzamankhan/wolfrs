@@ -445,6 +445,9 @@ pub struct BuildArgs {
     /// Permit VCS dirtiness for `fix` and `package`.
     #[arg(long)]
     pub allow_dirty: bool,
+    /// Disable the `WolfPilot` adaptive scheduler for this invocation.
+    #[arg(long)]
+    pub no_wolfpilot: bool,
     /// Arguments forwarded to the program or test binary after `--`.
     #[command(flatten)]
     pub passthrough: PassThroughArgs,

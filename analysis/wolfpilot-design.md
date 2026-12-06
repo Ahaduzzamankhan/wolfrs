@@ -1,8 +1,8 @@
 # WolfPilot Adaptive Resource Controller Design
 
-> Status: Proposed (Design Baseline — No Implementation Yet)
+> Status: Implemented (Phase 9) — `wolfrs-build::pilot`
 > Scope: Live memory/CPU-aware compilation concurrency controller (`fast`, `balanced`, `low-resource`)
-> Last reviewed: 2026-12-04
+> Last reviewed: 2026-12-06
 
 ## Purpose
 
@@ -39,6 +39,16 @@ flowchart TD
 Unlike Cargo's static `-j` pool, `WolfPilot` owns the GNU jobserver pipe/semaphore (`jobserver` crate). When memory pressure rises, `WolfPilot` temporarily withholds returned tokens rather than immediately re-issuing them—gracefully draining active `rustc` concurrency down without aborting in-flight compilations.
 
 ---
+
+### 4. Implementation Status (Phase 9)
+Implemented: `sysinfo` host sampling, cgroup v2/v1 limit parsing, the pressure classifier and token state machine, SQLite `crate_profiles.sqlite`, a `RUSTC_WRAPPER` admission gate with an atomic slot-file pool, and `PATH`-only `rust-lld`/`mold`/`wild` detection.
+
+Not implemented (honest gaps):
+
+- WOLFRS does **not** host its own GNU `make` jobserver pipe/windows named semaphore. Admission is an independent slot pool wrapping each `rustc` launch, while Cargo's internal jobserver continues to govern unit scheduling. Withholding therefore drains concurrency at the wrapper boundary, not by retaining returned jobserver tokens.
+- `low-resource` uses a slot cap of `min(4, cores/2)` and does not change process priority (`nice +10` / `BELOW_NORMAL`).
+- The acceptance benchmark (profiles vs static `cargo -j` on low-RAM and multi-core hosts) is not run in this environment; pressure behaviour is covered by simulated snapshots via `WOLFRS_PILOT_MEMORY_OVERRIDE`.
+- Telemetry is strictly local SQLite; a packet-capture audit of the "no outbound traffic" claim is not automated.
 
 ## Dependencies
 

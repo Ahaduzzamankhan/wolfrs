@@ -2,8 +2,10 @@
 
 use std::ffi::OsString;
 use std::io::Write;
+use std::path::Path;
 
 use clap::Parser;
+use wolfrs_build::pilot::{SLOTS_ENV, WrapperEnvironment};
 
 mod cli;
 mod dispatch;
@@ -39,6 +41,17 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    let arguments: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
+
+    // Cargo's `RUSTC_WRAPPER` contract is `<wrapper> <rustc> <args...>`, so the
+    // wrapper entry point has no subcommand to dispatch on. It is recognized
+    // only when WolfPilot installed the slot configuration *and* the first
+    // argument is an existing absolute file; ordinary CLI use, including a
+    // mistyped subcommand, always reaches `clap`.
+    if let Some(program) = compiler_wrapper_program(&arguments) {
+        return run_as_compiler_wrapper(program, &arguments[2..], stderr);
+    }
+
     match ParsedCli::try_parse_from(arguments) {
         Ok(parsed) => {
             let format: MessageFormat = parsed.global.message_format.into();
@@ -74,6 +87,32 @@ where
             }
         }
         Err(error) => output::render_parse_error(error, stdout, stderr),
+    }
+}
+
+/// Detects Cargo's `RUSTC_WRAPPER` invocation (`<wolfrs> <rustc> <args...>`).
+///
+/// The slot configuration is only present when `WolfPilot` installed this
+/// wrapper, so a user running `wolfrs <something>` is never intercepted.
+fn compiler_wrapper_program(arguments: &[OsString]) -> Option<&Path> {
+    std::env::var_os(SLOTS_ENV)?;
+    let program = Path::new(arguments.get(1)?);
+    if program.is_absolute() && program.is_file() {
+        Some(program)
+    } else {
+        None
+    }
+}
+
+/// Supervises one compiler launch and returns its exit code.
+fn run_as_compiler_wrapper(program: &Path, arguments: &[OsString], stderr: &mut dyn Write) -> u8 {
+    let environment = WrapperEnvironment::from_env();
+    match wolfrs_build::pilot::run_wrapper(program, arguments, &environment) {
+        Ok(code) => code,
+        Err(error) => {
+            let _ = writeln!(stderr, "wolfrs: {error}");
+            1
+        }
     }
 }
 

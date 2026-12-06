@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Map, Value as JsonValue, json};
+use wolfrs_build::pilot::{self, PilotPlan, PilotRequest, WrapperEnvironment};
 use wolfrs_build::{
     BuildOptions, CargoCommand, CargoRunner, SourceReplacement, VendorPackage,
     vendor as vendor_tree, vendor_dir,
@@ -615,13 +616,23 @@ fn validate_typed_value(key: &str, value: &toml::Value) -> Result<(), ConfigErro
             })?;
             ConfigResourceProfile::parse(text)?;
         }
-        "net.offline" | "net.locked" => {
+        "build.wolfpilot" | "telemetry.local" | "net.offline" | "net.locked" => {
             if value.as_bool().is_none() {
                 return Err(ConfigError::InvalidValue {
                     key: key.to_owned(),
                     reason: "expected `true` or `false`".to_owned(),
                 });
             }
+        }
+        "build.linker" => {
+            let text = value.as_str().ok_or_else(|| ConfigError::InvalidValue {
+                key: key.to_owned(),
+                reason: "expected a string linker name".to_owned(),
+            })?;
+            pilot::LinkerRequest::parse(text).map_err(|error| ConfigError::InvalidValue {
+                key: key.to_owned(),
+                reason: error.to_string(),
+            })?;
         }
         _ => {}
     }
@@ -1933,7 +1944,22 @@ async fn execute_cargo(
         warnings.extend(source_override_warnings(&cwd));
     }
 
-    let runner = CargoRunner::new(cwd).with_env("CARGO_NET_OFFLINE", "true");
+    let mut runner = CargoRunner::new(cwd.clone()).with_env("CARGO_NET_OFFLINE", "true");
+    if schedules_compilation(command) {
+        let config = load_config(global)?;
+        let invocation = pilot_invocation(&config, args, &cwd)?;
+        if !global.quiet {
+            warnings.push(invocation.plan.describe());
+        }
+        for (key, value) in invocation.plan.environment(
+            invocation.wrapper.as_deref(),
+            &invocation.state_dir,
+            invocation.database.as_deref(),
+        ) {
+            runner = runner.with_env(key, value);
+        }
+        runner = with_rustflags(runner, &invocation.plan.rustflags);
+    }
     let outcome = runner.run(command, &options).map_err(build_failure)?;
     let exit_code = outcome.exit_code(command).as_u8();
     let mut stderr = outcome.stderr;
@@ -1946,4 +1972,114 @@ async fn execute_cargo(
         stderr,
         exit_code,
     })
+}
+
+/// Returns whether `command` runs a compilation that `WolfPilot` can schedule.
+fn schedules_compilation(command: CargoCommand) -> bool {
+    matches!(
+        command,
+        CargoCommand::Build
+            | CargoCommand::Check
+            | CargoCommand::Run
+            | CargoCommand::Test
+            | CargoCommand::Bench
+            | CargoCommand::Doc
+    )
+}
+
+/// The scheduler configuration resolved for one build invocation.
+struct PilotInvocation {
+    plan: PilotPlan,
+    wrapper: Option<PathBuf>,
+    state_dir: PathBuf,
+    database: Option<PathBuf>,
+}
+
+/// Resolves the `WolfPilot` plan from configuration, environment, and telemetry.
+fn pilot_invocation(
+    config: &Config,
+    args: &BuildArgs,
+    root: &Path,
+) -> Result<PilotInvocation, WolfError> {
+    let profile = config.resource_profile().map_err(WolfError::from)?;
+    let linker = match config
+        .get("build.linker")
+        .and_then(|entry| entry.value.as_str())
+    {
+        Some(raw) => {
+            pilot::LinkerRequest::parse(raw).map_err(|error| cli_failure(error.to_string()))?
+        }
+        None => pilot::LinkerRequest::default(),
+    };
+    let explicit_telemetry = config
+        .get("telemetry.local")
+        .and_then(|entry| entry.value.as_bool());
+    // CI logs and shared runners should not accumulate local profiles unless
+    // the project explicitly opts in.
+    let telemetry = explicit_telemetry.unwrap_or_else(|| !ci_environment());
+    let configured = config
+        .get("build.wolfpilot")
+        .and_then(|entry| entry.value.as_bool())
+        .unwrap_or(true);
+    let disabled = WrapperEnvironment::from_env().disabled();
+    let enabled = configured && !args.no_wolfpilot && !disabled;
+    let database = if telemetry && enabled {
+        pilot::telemetry_path()
+    } else {
+        None
+    };
+    let heavy_crates = database
+        .as_ref()
+        .and_then(|path| pilot::CrateProfiles::open(path).ok())
+        .and_then(|profiles| profiles.heavy_crates(pilot::HEAVY_CRATE_BYTES).ok())
+        .unwrap_or(0);
+    let request = PilotRequest {
+        profile,
+        explicit_jobs: args.jobs,
+        cores: None,
+        cgroup: pilot::CgroupLimits::read(),
+        snapshot: pilot::sample_host(),
+        heavy_crates,
+        linker,
+        path_dirs: pilot::path_directories(),
+        target_os: std::env::consts::OS.to_owned(),
+        telemetry: telemetry && enabled,
+        wrapper: enabled,
+    };
+    let plan = pilot::plan(&request);
+    let wrapper = if enabled {
+        std::env::current_exe().ok()
+    } else {
+        None
+    };
+    Ok(PilotInvocation {
+        plan,
+        wrapper,
+        state_dir: root.join("target").join("wolfrs").join("pilot"),
+        database,
+    })
+}
+
+/// Returns whether the process is running in a CI environment.
+fn ci_environment() -> bool {
+    std::env::var_os("CI").is_some_and(|value| match value.to_str().map(str::trim) {
+        Some(text) => !matches!(
+            text.to_ascii_lowercase().as_str(),
+            "" | "0" | "false" | "no"
+        ),
+        None => true,
+    })
+}
+
+/// Appends `WolfPilot` linker flags to any user-provided `RUSTFLAGS`.
+fn with_rustflags(runner: CargoRunner, flags: &[String]) -> CargoRunner {
+    if flags.is_empty() {
+        return runner;
+    }
+    let mut merged = std::env::var("RUSTFLAGS").unwrap_or_default();
+    if !merged.trim().is_empty() {
+        merged.push(' ');
+    }
+    merged.push_str(&flags.join(" "));
+    runner.with_env("RUSTFLAGS", merged)
 }
