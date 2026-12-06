@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use wolfrs_core::ExitCode;
 
@@ -83,20 +83,26 @@ impl CargoRunner {
         command: CargoCommand,
         options: &BuildOptions,
     ) -> Result<CargoOutcome, BuildError> {
+        // Stream Cargo's output straight to the terminal so progress and
+        // per-crate status are visible while the build runs, instead of being
+        // buffered until Cargo exits.
         let mut process = Command::new(&self.program);
         process
             .args(options.args(command))
             .current_dir(&self.cwd)
-            .envs(&self.env);
-        let output = process.output().map_err(|source| BuildError::Spawn {
+            .envs(&self.env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        let status = process.status().map_err(|source| BuildError::Spawn {
             program: self.program.clone(),
             source,
         })?;
         Ok(CargoOutcome {
-            success: output.status.success(),
-            code: output.status.code(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            success: status.success(),
+            code: status.code(),
+            stdout: String::new(),
+            stderr: String::new(),
         })
     }
 }
