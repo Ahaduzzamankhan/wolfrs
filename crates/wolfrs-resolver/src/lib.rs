@@ -1,6 +1,6 @@
 //! Deterministic, Cargo-compatible dependency resolution.
 //!
-//! Phase 4, steps 1–2: this crate establishes the replaceable resolver boundary
+//! This crate establishes the replaceable resolver boundary
 //! and a [`semver::VersionReq`] → canonical `SemverRange` adapter. `pubgrub`
 //! (MPL-2.0) is isolated behind `wolfrs-resolver`; no `pubgrub` type appears in
 //! any public API; `SemverRange` is the `wolfrs-resolver` boundary type.

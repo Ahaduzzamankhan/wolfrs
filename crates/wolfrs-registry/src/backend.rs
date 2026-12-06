@@ -2,7 +2,7 @@
 //!
 //! The trait is intentionally transport-agnostic: resolvers and future
 //! downloaders depend on this interface rather than on `reqwest` directly.
-//! Only the sparse HTTP implementation ships in Phase 3.
+//! Only the sparse HTTP implementation ships.
 
 use async_trait::async_trait;
 use semver::Version;

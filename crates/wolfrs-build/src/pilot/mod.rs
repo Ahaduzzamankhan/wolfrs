@@ -1,6 +1,6 @@
 //! `WolfPilot`: adaptive compilation scheduling (Stage 2).
 //!
-//! Stage 1 (Phase 8) delegates to `cargo --offline` with a static job count.
+//! Stage 1 delegates to `cargo --offline` with a static job count.
 //! `WolfPilot` adds the Stage 2 interposition described in the roadmap:
 //!
 //! - **Telemetry** ([`monitor`], [`cgroup`]): host RAM, swap, logical CPUs, and
@@ -32,16 +32,53 @@ pub use admission::{
 pub use cgroup::{CgroupLimits, parse_bytes, parse_cpu_max, parse_memory_max, parse_v1_memory};
 pub use controller::{Pressure, Schedule, TokenController, classify};
 pub use linker::{
-    LinkerChoice, LinkerError, LinkerRequest, detect as detect_linker, link_flags, path_directories,
+    LinkerChoice, LinkerError, LinkerRequest, detect as detect_linker, find_executable, link_flags,
+    path_directories,
 };
 pub use monitor::{HostSnapshot, sample as sample_host};
 pub use telemetry::{
     CrateProfile, CrateProfiles, HEAVY_CRATE_BYTES, TelemetryError, default_path as telemetry_path,
 };
 pub use wrapper::{
-    ADMISSION_TIMEOUT, DATABASE_ENV, DISABLE_ENV, PROFILE_ENV, SLOTS_ENV, STATE_ENV, TELEMETRY_ENV,
-    WrapperEnvironment, WrapperError, crate_name, effective_slots, run as run_wrapper,
+    ADMISSION_TIMEOUT, DATABASE_ENV, DISABLE_ENV, LOW_PRIORITY_INCREMENT, NICE_ENV, PROFILE_ENV,
+    SLOTS_ENV, STATE_ENV, TELEMETRY_ENV, WrapperEnvironment, WrapperError, crate_name,
+    drain_window, effective_slots, run as run_wrapper,
 };
+
+/// Process priority applied to compiler launches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProcessPriority {
+    /// Compile at the inherited priority.
+    #[default]
+    Normal,
+    /// Compile at a lowered priority so interactive work stays responsive.
+    Low,
+}
+
+/// An unrecognized process-priority setting.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("unknown process priority `{0}`; expected `normal` or `low`")]
+pub struct PriorityError(pub String);
+
+impl ProcessPriority {
+    /// Parses the configuration spelling (`normal` or `low`).
+    pub fn parse(raw: &str) -> Result<Self, PriorityError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "normal" | "" => Ok(Self::Normal),
+            "low" => Ok(Self::Low),
+            other => Err(PriorityError(other.to_owned())),
+        }
+    }
+
+    /// Returns the configuration spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Low => "low",
+        }
+    }
+}
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -78,6 +115,8 @@ pub struct PilotRequest {
     pub telemetry: bool,
     /// Whether the `RUSTC_WRAPPER` admission gate is enabled.
     pub wrapper: bool,
+    /// Requested process priority for compiler launches.
+    pub priority: ProcessPriority,
 }
 
 /// The scheduling decision applied to one build invocation.
@@ -101,6 +140,10 @@ pub struct PilotPlan {
     pub wrapper: bool,
     /// Whether per-crate telemetry is enabled.
     pub telemetry: bool,
+    /// Effective process priority (lowered only when `nice` was found).
+    pub priority: ProcessPriority,
+    /// Trusted `nice` executable that applies [`Self::priority`].
+    pub nice: Option<PathBuf>,
 }
 
 impl PilotPlan {
@@ -109,7 +152,7 @@ impl PilotPlan {
     pub fn describe(&self) -> String {
         let linker = self.linker.map_or("system", LinkerChoice::as_str);
         format!(
-            "wolfpilot: profile {}, jobs {}{}, pressure {}, linker {}, telemetry {}, wrapper {}",
+            "wolfpilot: profile {}, jobs {}{}, pressure {}, linker {}, priority {}, telemetry {}, wrapper {}",
             self.profile,
             self.jobs,
             if self.withheld > 0 {
@@ -119,6 +162,7 @@ impl PilotPlan {
             },
             self.pressure.as_str(),
             linker,
+            self.priority.as_str(),
             if self.telemetry { "on" } else { "off" },
             if self.wrapper { "on" } else { "off" },
         )
@@ -164,6 +208,9 @@ impl PilotPlan {
             OsString::from(STATE_ENV),
             state_dir.as_os_str().to_os_string(),
         ));
+        if let Some(nice) = &self.nice {
+            environment.push((OsString::from(NICE_ENV), nice.as_os_str().to_os_string()));
+        }
         if self.telemetry
             && let Some(database) = database
         {
@@ -197,6 +244,15 @@ pub fn plan(request: &PilotRequest) -> PilotPlan {
     let rustflags = linker
         .map(|choice| link_flags(choice, &request.target_os))
         .unwrap_or_default();
+    let nice = match request.priority {
+        ProcessPriority::Low => find_executable("nice", request.path_dirs.iter().cloned()),
+        ProcessPriority::Normal => None,
+    };
+    let priority = if nice.is_some() {
+        ProcessPriority::Low
+    } else {
+        ProcessPriority::Normal
+    };
     PilotPlan {
         profile: request.profile,
         jobs,
@@ -207,6 +263,8 @@ pub fn plan(request: &PilotRequest) -> PilotPlan {
         rustflags,
         wrapper: request.wrapper,
         telemetry: request.telemetry,
+        priority,
+        nice,
     }
 }
 
@@ -232,6 +290,7 @@ mod tests {
             target_os: "linux".to_owned(),
             telemetry: false,
             wrapper: true,
+            priority: ProcessPriority::Normal,
         }
     }
 
@@ -273,8 +332,41 @@ mod tests {
         assert!(description.starts_with("wolfpilot: profile low-resource, jobs 4"));
         assert!(description.contains("pressure calm"));
         assert!(description.contains("linker system"));
+        assert!(description.contains("priority normal"));
         assert!(description.contains("telemetry off"));
         assert!(description.contains("wrapper on"));
+    }
+
+    #[cfg(unix)]
+    fn make_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(path).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(path, permissions).expect("set permissions");
+    }
+
+    #[cfg(not(unix))]
+    fn make_executable(_path: &Path) {}
+
+    #[test]
+    fn low_priority_requires_a_trusted_nice() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let nice = directory.path().join("nice");
+        std::fs::write(&nice, b"fake nice").expect("write nice");
+        make_executable(&nice);
+        let mut request = request(ResourceProfile::Balanced);
+        request.priority = ProcessPriority::Low;
+        request.path_dirs = vec![directory.path().to_owned()];
+        let low = plan(&request);
+        assert_eq!(low.priority, ProcessPriority::Low);
+        assert_eq!(low.nice.as_deref(), Some(nice.as_path()));
+        assert!(low.describe().contains("priority low"));
+
+        // The working directory is never searched for `nice`.
+        request.path_dirs = vec![PathBuf::from(".")];
+        let untrusted = plan(&request);
+        assert_eq!(untrusted.priority, ProcessPriority::Normal);
+        assert_eq!(untrusted.nice, None);
     }
 
     #[test]

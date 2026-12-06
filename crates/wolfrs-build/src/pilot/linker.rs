@@ -99,18 +99,30 @@ where
         LinkerRequest::Mold => &[("mold", LinkerChoice::Mold)],
         LinkerRequest::Wild => &[("wild", LinkerChoice::Wild)],
     };
-    let directories: Vec<PathBuf> = directories
-        .into_iter()
-        .filter(|directory| is_trusted_directory(directory))
-        .collect();
+    let directories: Vec<PathBuf> = directories.into_iter().collect();
     for (name, choice) in candidates {
-        for directory in &directories {
-            if is_executable(&directory.join(name)) {
-                return Some(*choice);
-            }
+        if find_executable(name, directories.iter().cloned()).is_some() {
+            return Some(*choice);
         }
     }
     None
+}
+
+/// Finds an executable named `name` inside a trusted `PATH` directory.
+///
+/// The returned path is absolute, so callers can execute it without consulting
+/// the working directory. Relative and upward-stepping directories are never
+/// searched.
+#[must_use]
+pub fn find_executable<I>(name: &str, directories: I) -> Option<PathBuf>
+where
+    I: IntoIterator<Item = PathBuf>,
+{
+    directories
+        .into_iter()
+        .filter(|directory| is_trusted_directory(directory))
+        .map(|directory| directory.join(name))
+        .find(|candidate| is_executable(candidate))
 }
 
 /// Returns the `PATH` directories, dropping entries WOLFRS refuses to search.

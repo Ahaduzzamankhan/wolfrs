@@ -36,9 +36,28 @@ pub const STATE_ENV: &str = "WOLFRS_PILOT_STATE";
 pub const TELEMETRY_ENV: &str = "WOLFRS_PILOT_TELEMETRY";
 /// Path to the profile database.
 pub const DATABASE_ENV: &str = "WOLFRS_PILOT_DATABASE";
+/// Absolute path to the `nice` utility, when low process priority is enabled.
+pub const NICE_ENV: &str = "WOLFRS_PILOT_NICE";
 /// How long a launch waits for a slot before running unadmitted.
 pub const ADMISSION_TIMEOUT: Duration = Duration::from_secs(300);
+/// Priority increment applied through `nice` for the `low` priority setting.
+pub const LOW_PRIORITY_INCREMENT: u8 = 10;
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Extra time a finished compiler holds its admission token before releasing
+/// it back to the pool.
+///
+/// This is the withholding mechanism: under pressure the token is not reissued
+/// immediately, so the running compilation wave drains instead of being
+/// replaced one-for-one at a moment when memory is already tight.
+#[must_use]
+pub fn drain_window(pressure: Pressure) -> Duration {
+    match pressure {
+        Pressure::Calm => Duration::ZERO,
+        Pressure::Elevated => Duration::from_millis(40),
+        Pressure::Critical => Duration::from_millis(120),
+    }
+}
 
 /// Configuration the wrapper reads from the environment Cargo passed down.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +70,8 @@ pub struct WrapperEnvironment {
     pub state_dir: Option<PathBuf>,
     /// Profile database to write, when telemetry is enabled.
     pub telemetry: Option<PathBuf>,
+    /// Trusted `nice` executable used to lower compiler priority.
+    pub nice: Option<PathBuf>,
 }
 
 impl WrapperEnvironment {
@@ -79,11 +100,15 @@ impl WrapperEnvironment {
             .filter(|value| is_truthy(value))
             .and_then(|_| lookup(DATABASE_ENV))
             .map(PathBuf::from);
+        let nice = lookup(NICE_ENV)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute() && path.is_file());
         Self {
             slots,
             profile,
             state_dir,
             telemetry,
+            nice,
         }
     }
 
@@ -173,7 +198,18 @@ fn supervise(
     slot: Option<admission::SlotGuard>,
 ) -> Result<u8, WrapperError> {
     let started = Instant::now();
-    let mut child = Command::new(rustc)
+    let mut command = match &environment.nice {
+        Some(nice) => {
+            let mut command = Command::new(nice);
+            command
+                .arg("-n")
+                .arg(LOW_PRIORITY_INCREMENT.to_string())
+                .arg(rustc);
+            command
+        }
+        None => Command::new(rustc),
+    };
+    let mut child = command
         .args(arguments)
         .spawn()
         .map_err(|source| WrapperError::Spawn {
@@ -201,9 +237,24 @@ fn supervise(
             }
         }
     };
+    // Hold the admission token for a drain window under pressure before
+    // releasing it, so the next compilation wave is admitted gradually.
+    if slot.is_some() {
+        let drain = drain_window(current_pressure(environment));
+        if !drain.is_zero() {
+            std::thread::sleep(drain);
+        }
+    }
     drop(slot);
     record_observation(environment, arguments, peak, started.elapsed());
     Ok(exit_code(status))
+}
+
+/// Samples live pressure for the active profile.
+fn current_pressure(environment: &WrapperEnvironment) -> Pressure {
+    let snapshot = monitor::sample();
+    let limits = cgroup::CgroupLimits::read();
+    controller::classify(&snapshot, environment.profile, &limits)
 }
 
 /// Records one crate observation, ignoring every failure.
@@ -282,6 +333,7 @@ mod tests {
         assert_eq!(environment.profile, ResourceProfile::LowResource);
         assert_eq!(environment.state_dir, Some(PathBuf::from("/tmp/state")));
         assert_eq!(environment.telemetry, Some(PathBuf::from("/tmp/db.sqlite")));
+        assert_eq!(environment.nice, None);
         assert!(!environment.disabled_flag(None));
     }
 
@@ -313,7 +365,32 @@ mod tests {
                 profile: ResourceProfile::Balanced,
                 state_dir: None,
                 telemetry: None,
+                nice: None,
             }
         );
+    }
+
+    #[test]
+    fn drain_window_widens_with_pressure() {
+        assert_eq!(drain_window(Pressure::Calm), Duration::ZERO);
+        assert!(drain_window(Pressure::Elevated) > Duration::ZERO);
+        assert!(drain_window(Pressure::Critical) > drain_window(Pressure::Elevated));
+    }
+
+    #[test]
+    fn only_absolute_existing_nice_paths_are_accepted() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let nice = directory.path().join("nice");
+        std::fs::write(&nice, b"fake nice").expect("write fake nice");
+        let accepted = WrapperEnvironment::from_lookup(|key| match key {
+            NICE_ENV => Some(nice.clone().into_os_string()),
+            _ => None,
+        });
+        assert_eq!(accepted.nice, Some(nice));
+        let relative = WrapperEnvironment::from_lookup(|key| match key {
+            NICE_ENV => Some(OsString::from("./nice")),
+            _ => None,
+        });
+        assert_eq!(relative.nice, None);
     }
 }

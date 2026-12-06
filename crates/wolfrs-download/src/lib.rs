@@ -1,6 +1,6 @@
 //! Bounded HTTP download engine.
 //!
-//! Phase 5 `FEAT-DL-001`: [`DownloadCoordinator`] with `tokio::sync::Semaphore`
+//! `FEAT-DL-001`: [`DownloadCoordinator`] with `tokio::sync::Semaphore`
 //! concurrency bounding, single-flight deduplication, jittered exponential
 //! backoff + `Retry-After`, streaming dual-hash (SHA-256 + BLAKE3) to a temp
 //! `.part` file, authoritative SHA-256 verification, cancellation `.part`

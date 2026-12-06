@@ -1,6 +1,6 @@
 //! End-to-end binary tests for the CLI contract.
 //!
-//! Phase 1 covers parsing and unimplemented-command behavior. Phase 2 adds
+//! Covers parsing and unimplemented-command behavior, plus
 //! project scaffolding and configuration inspection/editing.
 
 // Integration test helpers are not annotated with `#[test]`, so Clippy's

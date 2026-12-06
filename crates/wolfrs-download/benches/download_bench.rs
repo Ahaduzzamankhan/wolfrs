@@ -1,4 +1,4 @@
-//! Phase 5 benchmark harness: 100 distinct artifacts through one coordinator.
+//! Download benchmark harness: 100 distinct artifacts through one coordinator.
 //!
 //! Run with `cargo bench -p wolfrs-download --bench download_bench`.
 //! The mock server is local and deterministic, so this runs on every CI target.

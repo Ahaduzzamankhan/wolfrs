@@ -43,12 +43,14 @@ Unlike Cargo's static `-j` pool, `WolfPilot` owns the GNU jobserver pipe/semapho
 ### 4. Implementation Status (Phase 9)
 Implemented: `sysinfo` host sampling, cgroup v2/v1 limit parsing, the pressure classifier and token state machine, SQLite `crate_profiles.sqlite`, a `RUSTC_WRAPPER` admission gate with an atomic slot-file pool, and `PATH`-only `rust-lld`/`mold`/`wild` detection.
 
+Withholding is implemented at the admission boundary: a compiler that finishes under pressure keeps its slot for a drain window (40 ms elevated, 120 ms critical) before releasing it, so the running wave drains. `build.process-priority = low` runs compilers through `nice +10` when `nice` is found on a trusted absolute `PATH` entry, and `build.linker` selects the linker.
+
 Not implemented (honest gaps):
 
-- WOLFRS does **not** host its own GNU `make` jobserver pipe/windows named semaphore. Admission is an independent slot pool wrapping each `rustc` launch, while Cargo's internal jobserver continues to govern unit scheduling. Withholding therefore drains concurrency at the wrapper boundary, not by retaining returned jobserver tokens.
-- `low-resource` uses a slot cap of `min(4, cores/2)` and does not change process priority (`nice +10` / `BELOW_NORMAL`).
-- The acceptance benchmark (profiles vs static `cargo -j` on low-RAM and multi-core hosts) is not run in this environment; pressure behaviour is covered by simulated snapshots via `WOLFRS_PILOT_MEMORY_OVERRIDE`.
-- Telemetry is strictly local SQLite; a packet-capture audit of the "no outbound traffic" claim is not automated.
+- WOLFRS does **not** host its own GNU `make` jobserver pipe/windows named semaphore. Admission is an independent slot pool wrapping each `rustc` launch, while Cargo's internal jobserver continues to govern unit scheduling. Withholding therefore drains concurrency at the wrapper boundary rather than by retaining returned jobserver tokens.
+- Process priority is only lowered on hosts where a trusted `nice` exists; Windows priority classes would need OS APIs excluded by the workspace's `unsafe_code` ban.
+- A reproducible baseline exists (`cargo test -p wolfrs-cli --test pilot_benchmark -- --ignored --nocapture`, recorded in [benchmarking.md](./benchmarking.md)), but it runs on an unconstrained 4-core Windows host. A cgroup-capped 4/8 GiB run and release-profile numbers are still open, and on that host both profiles exceed plain `cargo -j` peak RSS because of per-launch wrapper overhead.
+- Telemetry is strictly local SQLite; the automated audit proves a telemetry-enabled build opens no connection through a counting proxy, but a full packet capture is not part of CI.
 
 ## Dependencies
 

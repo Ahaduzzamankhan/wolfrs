@@ -1,4 +1,4 @@
-//! Phase 8 integration tests: Stage 1 Cargo delegation with offline
+//! Build-delegation integration tests: Stage 1 Cargo delegation with offline
 //! source-replacement hydration, trust-policy preflight before Cargo runs, and
 //! deterministic exit-code mapping.
 
@@ -283,11 +283,11 @@ fn check_succeeds_without_producing_a_binary() {
 
 #[test]
 fn run_executes_the_binary_and_reports_success() {
-    let project = Project::new(BIN_MANIFEST, "fn main() { println!(\"phase8-ran\"); }\n");
+    let project = Project::new(BIN_MANIFEST, "fn main() { println!(\"build-ran\"); }\n");
     let output = project.run(&["run"]);
     assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("phase8-ran"), "stdout: {stdout}");
+    assert!(stdout.contains("build-ran"), "stdout: {stdout}");
 }
 
 #[test]

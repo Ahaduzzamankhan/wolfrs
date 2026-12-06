@@ -1,4 +1,4 @@
-//! Phase 7 integration tests: a mock sparse registry, the add/update/
+//! Manifest/lockfile integration tests: a mock sparse registry, the add/update/
 //! install flows against it, trust-policy preflight for build.rs and
 //! proc-macro crates, and a `cargo check --locked` lockfile acceptance
 //! check for the lockfile written by `wolfrs add`.

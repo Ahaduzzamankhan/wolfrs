@@ -1,4 +1,4 @@
-//! Phase 9 integration tests: `WolfPilot` scheduling profiles, pressure-based
+//! `WolfPilot` integration tests: scheduling profiles, pressure-based
 //! token withholding, local crate-profile telemetry, and trusted linker
 //! selection.
 
@@ -7,6 +7,9 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Output;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use assert_cmd::Command as AssertCommand;
 use tempfile::TempDir;
@@ -207,6 +210,59 @@ fn a_linker_binary_in_the_working_directory_is_never_selected() {
     assert!(
         diagnostics.contains("linker system"),
         "an untrusted linker was selected: {diagnostics}"
+    );
+}
+
+#[test]
+fn telemetry_recording_opens_no_network_connection() {
+    let project = Project::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind audit listener");
+    let address = listener.local_addr().expect("audit address");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let stopped = Arc::new(AtomicBool::new(false));
+    let accept_counter = Arc::clone(&accepted);
+    let stop_flag = Arc::clone(&stopped);
+    let audit = std::thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok(_) => {
+                    accept_counter.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let proxy = format!("http://{address}");
+    let output = project.run_with_env(
+        &["build"],
+        &[
+            ("HTTP_PROXY", proxy.as_str()),
+            ("HTTPS_PROXY", proxy.as_str()),
+            ("ALL_PROXY", proxy.as_str()),
+            ("http_proxy", proxy.as_str()),
+            ("https_proxy", proxy.as_str()),
+            ("all_proxy", proxy.as_str()),
+        ],
+    );
+    // Allow any late connection attempt to reach the listener before auditing.
+    std::thread::sleep(Duration::from_millis(300));
+    stopped.store(true, Ordering::Relaxed);
+    audit.join().expect("join audit listener");
+    assert_success(&output);
+    assert!(
+        project.profile_database().is_file(),
+        "telemetry did not run, so the audit proves nothing"
+    );
+    assert_eq!(
+        accepted.load(Ordering::Relaxed),
+        0,
+        "a build with telemetry opened a network connection"
     );
 }
 

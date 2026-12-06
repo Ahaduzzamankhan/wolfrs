@@ -1,13 +1,13 @@
 //! `wolfrs-security`: compile-time code-execution policy preflight.
 //!
-//! Phase 8 ships the MVP security engine: a trust policy is evaluated against
+//! This crate ships the build-time security engine: a trust policy is evaluated against
 //! the facts a crate declares before compilation, and the decision is made
 //! without executing any crate code. Crates are inspected from their manifest
 //! text, a `.crate` archive, or an extracted package directory, so callers can
 //! preflight registry archives and already-hydrated store packages alike.
 //!
 //! The full policy engine (RustSec advisories, SPDX licenses, capability
-//! policies and OS sandboxing) belongs to Phase 11; this crate deliberately
+//! policies and OS sandboxing) is out of scope for now; this crate deliberately
 //! contains only the build-time gate the MVP needs.
 
 use std::collections::{BTreeMap, BTreeSet};

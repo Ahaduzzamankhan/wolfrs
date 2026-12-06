@@ -26,7 +26,7 @@ Defines the authoritative **GitHub rules**, **CI workflow gates**, and **multi-p
 All contributors and AI agents operating against GitHub **must** obey these rules:
 
 1. **Protected `main` Branch Rules:**
-   - Never push directly to `main` once initial Phase 0 bootstrap is committed; all changes enter via Pull Requests from `feat/*`, `fix/*`, `sec/*`, `perf/*`, or `docs/*` branches.
+   - Never push directly to `main` once the initial bootstrap is committed; all changes enter via Pull Requests from `feat/*`, `fix/*`, `sec/*`, `perf/*`, or `docs/*` branches.
    - Require all mandatory CI status checks to pass before merge (never bypass or weaken failing checks).
    - Require all PR review conversations to be resolved before merging.
    - Disallow force-pushes (`git push --force`) and branch deletion on `main`.

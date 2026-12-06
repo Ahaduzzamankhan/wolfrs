@@ -37,6 +37,7 @@ tempfile.workspace = true
 tar.workspace = true
 flate2.workspace = true
 sha2.workspace = true
+sysinfo.workspace = true
 
 [lints]
 workspace = true

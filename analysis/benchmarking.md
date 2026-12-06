@@ -43,6 +43,37 @@ Covers `benches/` Criterion suites and isolated end-to-end macrobenchmark harnes
 
 ---
 
+### 4. Recorded `WolfPilot` Baseline (Phase 9)
+
+Harness: `crates/wolfrs-cli/tests/pilot_benchmark.rs`, run with
+`cargo test -p wolfrs-cli --test pilot_benchmark -- --ignored --nocapture`.
+It generates a workspace of 8 independent path libraries (250 codegen units
+each), cleans `target/` between runs, and reports wall time plus the peak
+summed RSS of the whole build process tree (20 ms `sysinfo` sampling).
+
+Run 2026-12-06 on Windows, 4 logical cores, `1.89.0` debug profile, warm page
+cache, `--quiet` builds:
+
+| Configuration | Wall (s) | Peak tree RSS (MiB) |
+| :--- | ---: | ---: |
+| `cargo build -j 4` | 1.26 | 112.8 |
+| `wolfrs build --profile-resource low-resource` | 2.22 | 189.5 |
+| `wolfrs build --profile-resource fast` | 1.75 | 219.6 |
+
+Interpretation, stated honestly:
+
+- On this unconstrained 4-core host `low-resource` caps the pool at two
+  compilers and shows the lowest peak of the two `WolfPilot` profiles, but both
+  profiles exceed plain `cargo -j 4` because each compiler launch now runs under
+  a `wolfrs` `RUSTC_WRAPPER` process (debug-build RSS plus one SQLite open per
+  crate). The wrapper overhead is a Stage 2 cost, as with `sccache`.
+- The baseline does not demonstrate the roadmap's claim that `WolfPilot` lowers
+  peak RSS on memory-constrained machines: that needs runs on a 4/8 GiB host or
+  inside a memory-limited cgroup. Pressure behaviour at those settings is
+  covered by the simulated-snapshot tests, not by this measurement.
+- Release-profile numbers, a cgroup-capped run, and larger real-world crates are
+  still to be recorded.
+
 ## Dependencies
 
 - `criterion` (dev-dependency only), OS cgroup/Job Object measurement harness

@@ -1,6 +1,6 @@
 //! Cargo-compatible sparse HTTP registry client.
 //!
-//! Phase 3 introduces the replaceable [`RegistryBackend`] boundary and the
+//! This crate introduces the replaceable [`RegistryBackend`] boundary and the
 //! default [`SparseHttpRegistry`] transport implementing the `sparse+https`
 //! crates.io protocol. The transport resolves `config.json`, applies Cargo
 //! `dl` template expansion, validates index JSON strictly, caches responses

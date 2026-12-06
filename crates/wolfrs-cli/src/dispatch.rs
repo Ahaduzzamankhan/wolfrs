@@ -634,6 +634,16 @@ fn validate_typed_value(key: &str, value: &toml::Value) -> Result<(), ConfigErro
                 reason: error.to_string(),
             })?;
         }
+        "build.process-priority" => {
+            let text = value.as_str().ok_or_else(|| ConfigError::InvalidValue {
+                key: key.to_owned(),
+                reason: "expected a string process priority".to_owned(),
+            })?;
+            pilot::ProcessPriority::parse(text).map_err(|error| ConfigError::InvalidValue {
+                key: key.to_owned(),
+                reason: error.to_string(),
+            })?;
+        }
         _ => {}
     }
     Ok(())
@@ -988,7 +998,7 @@ async fn resolve_project(
             }
             if dependency.version.is_none() && !dependency.workspace {
                 return Err(cli_failure(format!(
-                    "dependency `{actual}` is not a workspace member; only registry dependencies and workspace members are supported in Phase 7"
+                    "dependency `{actual}` is not a workspace member; only registry dependencies and workspace members are supported"
                 ))
                 .with_remediation(
                     "Add the package to the workspace or specify a registry version requirement.",
@@ -2011,6 +2021,15 @@ fn pilot_invocation(
         }
         None => pilot::LinkerRequest::default(),
     };
+    let priority = match config
+        .get("build.process-priority")
+        .and_then(|entry| entry.value.as_str())
+    {
+        Some(raw) => {
+            pilot::ProcessPriority::parse(raw).map_err(|error| cli_failure(error.to_string()))?
+        }
+        None => pilot::ProcessPriority::default(),
+    };
     let explicit_telemetry = config
         .get("telemetry.local")
         .and_then(|entry| entry.value.as_bool());
@@ -2045,6 +2064,7 @@ fn pilot_invocation(
         target_os: std::env::consts::OS.to_owned(),
         telemetry: telemetry && enabled,
         wrapper: enabled,
+        priority,
     };
     let plan = pilot::plan(&request);
     let wrapper = if enabled {
