@@ -9,6 +9,7 @@ use wolfrs_core::ExitCode;
 
 use crate::command::{BuildOptions, CargoCommand};
 use crate::error::BuildError;
+use crate::pilot::Jobserver;
 
 /// Outcome of one Cargo invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +42,7 @@ pub struct CargoRunner {
     program: PathBuf,
     cwd: PathBuf,
     env: BTreeMap<OsString, OsString>,
+    jobserver: Option<Jobserver>,
 }
 
 impl CargoRunner {
@@ -54,6 +56,7 @@ impl CargoRunner {
             program,
             cwd: cwd.into(),
             env: BTreeMap::new(),
+            jobserver: None,
         }
     }
 
@@ -71,6 +74,17 @@ impl CargoRunner {
         self
     }
 
+    /// Makes the spawned `cargo` a client of `jobserver`.
+    ///
+    /// The pool is published through the child's environment and, on Unix, its
+    /// inheritable handles, so this `cargo` admits work against that token pool
+    /// instead of creating one of its own.
+    #[must_use]
+    pub fn with_jobserver(mut self, jobserver: Jobserver) -> Self {
+        self.jobserver = Some(jobserver);
+        self
+    }
+
     /// The Cargo executable this runner invokes.
     #[must_use]
     pub fn program(&self) -> &Path {
@@ -83,15 +97,18 @@ impl CargoRunner {
         command: CargoCommand,
         options: &BuildOptions,
     ) -> Result<CargoOutcome, BuildError> {
-        let output = Command::new(&self.program)
+        let mut process = Command::new(&self.program);
+        process
             .args(options.args(command))
             .current_dir(&self.cwd)
-            .envs(&self.env)
-            .output()
-            .map_err(|source| BuildError::Spawn {
-                program: self.program.clone(),
-                source,
-            })?;
+            .envs(&self.env);
+        if let Some(jobserver) = &self.jobserver {
+            jobserver.configure(&mut process);
+        }
+        let output = process.output().map_err(|source| BuildError::Spawn {
+            program: self.program.clone(),
+            source,
+        })?;
         Ok(CargoOutcome {
             success: output.status.success(),
             code: output.status.code(),

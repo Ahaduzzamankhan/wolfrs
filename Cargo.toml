@@ -41,6 +41,7 @@ cap-std = "3"
 flate2 = "1"
 petgraph = "0.8"
 pubgrub = "0.3.0"
+jobserver = "0.1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 sha2 = "0.10"
 tar = "0.4"
