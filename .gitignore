@@ -20,3 +20,7 @@ desktop.ini
 *.log
 /fuzz/artifacts/
 /fuzz/corpus/
+
+# built binaries
+*.exe
+wolfrs
