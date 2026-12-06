@@ -211,6 +211,8 @@ mod tests {
     #[cfg(unix)]
     fn make_executable(path: &Path) {
         use std::os::unix::fs::PermissionsExt;
+        // Create the file first so metadata() succeeds on every platform.
+        std::fs::write(path, b"fake linker").expect("write fake linker");
         let mut permissions = std::fs::metadata(path).expect("metadata").permissions();
         permissions.set_mode(0o755);
         std::fs::set_permissions(path, permissions).expect("set permissions");
