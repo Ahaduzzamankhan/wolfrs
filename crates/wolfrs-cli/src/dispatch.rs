@@ -1955,7 +1955,6 @@ async fn execute_cargo(
     }
 
     let mut runner = CargoRunner::new(cwd.clone()).with_env("CARGO_NET_OFFLINE", "true");
-    let mut governor = None;
     if schedules_compilation(command) {
         let config = load_config(global)?;
         let invocation = pilot_invocation(&config, args, &cwd)?;
@@ -1970,17 +1969,8 @@ async fn execute_cargo(
             runner = runner.with_env(key, value);
         }
         runner = with_rustflags(runner, &invocation.plan.rustflags);
-        if invocation.plan.jobserver
-            && let Ok(tokens) =
-                pilot::TokenGovernor::start(invocation.plan.jobs, invocation.plan.profile)
-        {
-            runner = runner.with_jobserver(tokens.jobserver().clone());
-            governor = Some(tokens);
-        }
     }
     let outcome = runner.run(command, &options).map_err(build_failure)?;
-    // Stop withholding only once Cargo has exited.
-    drop(governor);
     let exit_code = outcome.exit_code(command).as_u8();
     let mut stderr = outcome.stderr;
     for warning in warnings {

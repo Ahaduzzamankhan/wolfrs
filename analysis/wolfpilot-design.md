@@ -35,17 +35,15 @@ flowchart TD
 | **`balanced`** *(Default)* | ~75–90% cores (leaves IDE/UI headroom) | Throttle if free RAM < 25% or active build RSS > 70% available | Normal |
 | **`low-resource`** | `max(1, floor(cores * 0.5))`, capped `<= 4` | Hard 50% RAM cap; serialize LTO/heavy codegen units | `nice +10` (Unix) / `BELOW_NORMAL` (Windows) |
 
-### 3. Dynamic Jobserver Token Withholding
-Unlike Cargo's static `-j` pool, `WolfPilot` owns the GNU `make` jobserver. `Jobserver::new(jobs)` creates the platform token pool (`jobserver` crate: a pipe with inheritable descriptors on Unix, a named semaphore on Windows) and `Client::configure` publishes it to the `cargo` child, so Cargo joins `WolfPilot`'s pool instead of creating its own. A control thread (`TokenGovernor`) compares live pressure with the withheld budget and moves *returned* tokens into a held set — one token when elevated, half the pool when critical, never the last token — before handing them back as pressure eases. A withheld token is a unit Cargo never schedules, so concurrency drains gracefully without aborting in-flight compilations. Hosting needs no `unsafe` code because the crate performs the descriptor work.
-
-When no pool is installed (non-Unix/Windows targets, or pool creation failure) the `RUSTC_WRAPPER` admission gate still bounds launches and holds a finished compiler's slot for a drain window.
+### 3. Dynamic Token Withholding
+The `jobserver` crate exposes no way to publish a client's auth string to children without unsafe fd handling, so `WolfPilot` does not host its own GNU `make` jobserver; Cargo keeps its own jobserver. Withholding happens at the admission boundary instead: the `RUSTC_WRAPPER` slot pool shrinks with live pressure and holds a finished compiler's slot for a drain window (40 ms elevated, 120 ms critical) so the running wave drains without aborting in-flight compilations. `build.process-priority = low` runs compilers through `nice +10` when `nice` is found on a trusted absolute `PATH` entry.
 
 ---
 
 ### 4. Implementation Status (Phase 9)
 Implemented: `sysinfo` host sampling, cgroup v2/v1 limit parsing, the pressure classifier and token state machine, SQLite `crate_profiles.sqlite`, a `RUSTC_WRAPPER` admission gate with an atomic slot-file pool, and `PATH`-only `rust-lld`/`mold`/`wild` detection.
 
-Withholding happens at both boundaries: the hosted jobserver retains Cargo's returned tokens under pressure, and a compiler that finishes while the wrapper holds a slot keeps it for a drain window (40 ms elevated, 120 ms critical) so the running wave drains. `build.process-priority = low` runs compilers through `nice +10` when `nice` is found on a trusted absolute `PATH` entry, and `build.linker` selects the linker.
+Withholding happens at the admission boundary: the `RUSTC_WRAPPER` slot pool shrinks with live pressure and holds a finished compiler's slot for a drain window (40 ms elevated, 120 ms critical) so the running wave drains. `build.process-priority = low` runs compilers through `nice +10` when `nice` is found on a trusted absolute `PATH` entry, and `build.linker` selects the linker.
 
 Not implemented (honest gaps):
 
@@ -55,7 +53,7 @@ Not implemented (honest gaps):
 
 ## Dependencies
 
-- `sysinfo` (targeted `RefreshKind` polling), `jobserver`, `rusqlite`
+- `sysinfo` (targeted `RefreshKind` polling), `rusqlite`
 - [resource-management.md](./resource-management.md)
 - [scheduler-design.md](./scheduler-design.md)
 

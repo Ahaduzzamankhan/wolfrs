@@ -21,7 +21,6 @@
 mod admission;
 mod cgroup;
 mod controller;
-mod jobserver;
 mod linker;
 mod monitor;
 mod telemetry;
@@ -32,7 +31,6 @@ pub use admission::{
 };
 pub use cgroup::{CgroupLimits, parse_bytes, parse_cpu_max, parse_memory_max, parse_v1_memory};
 pub use controller::{Pressure, Schedule, TokenController, classify};
-pub use jobserver::{Jobserver, TokenGovernor, withheld_tokens};
 pub use linker::{
     LinkerChoice, LinkerError, LinkerRequest, detect as detect_linker, find_executable, link_flags,
     path_directories,
@@ -140,8 +138,6 @@ pub struct PilotPlan {
     pub rustflags: Vec<String>,
     /// Whether the admission gate should be installed.
     pub wrapper: bool,
-    /// Whether a hosted jobserver should bound Cargo's unit scheduling.
-    pub jobserver: bool,
     /// Whether per-crate telemetry is enabled.
     pub telemetry: bool,
     /// Effective process priority (lowered only when `nice` was found).
@@ -156,7 +152,7 @@ impl PilotPlan {
     pub fn describe(&self) -> String {
         let linker = self.linker.map_or("system", LinkerChoice::as_str);
         format!(
-            "wolfpilot: profile {}, jobs {}{}, pressure {}, linker {}, priority {}, telemetry {}, wrapper {}, jobserver {}",
+            "wolfpilot: profile {}, jobs {}{}, pressure {}, linker {}, priority {}, telemetry {}, wrapper {}",
             self.profile,
             self.jobs,
             if self.withheld > 0 {
@@ -169,7 +165,6 @@ impl PilotPlan {
             self.priority.as_str(),
             if self.telemetry { "on" } else { "off" },
             if self.wrapper { "on" } else { "off" },
-            if self.jobserver { "on" } else { "off" },
         )
     }
 
@@ -267,7 +262,6 @@ pub fn plan(request: &PilotRequest) -> PilotPlan {
         linker,
         rustflags,
         wrapper: request.wrapper,
-        jobserver: request.wrapper,
         telemetry: request.telemetry,
         priority,
         nice,
@@ -309,7 +303,6 @@ mod tests {
         assert_eq!(plan.withheld, 0);
         assert_eq!(plan.pressure, Pressure::Calm);
         assert!(plan.wrapper);
-        assert!(plan.jobserver);
         assert!(!plan.telemetry);
     }
 
@@ -342,7 +335,6 @@ mod tests {
         assert!(description.contains("priority normal"));
         assert!(description.contains("telemetry off"));
         assert!(description.contains("wrapper on"));
-        assert!(description.contains("jobserver on"));
     }
 
     #[cfg(unix)]

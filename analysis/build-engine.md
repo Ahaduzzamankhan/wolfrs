@@ -25,7 +25,7 @@ flowchart LR
 ```
 
 - **Stage 1 (`CargoDelegationBackend`):** Resolves & hydrates dependencies via `wolfrs-store`, runs `wolfrs-security` policy gate, generates temporary offline source-replacement config, and invokes `cargo --offline` (guaranteeing zero Cargo network fetches).
-- **Stage 2 (`WolfPilot` Interposition):** Hosts an adaptive GNU `make` jobserver + lightweight `RUSTC_WRAPPER`, sets `build-dir` separation and linker flags (`rust-lld` / `mold` / `wild`), records local crate RSS/timings, and supports `sccache` interop without double-wrapping.
+- **Stage 2 (`WolfPilot` Interposition):** Lightweight `RUSTC_WRAPPER` admission gate (Cargo keeps its own GNU `make` jobserver; WOLFRS does not host one because the `jobserver` crate exposes no safe way to publish a client's auth string), sets `build-dir` separation and linker flags (`rust-lld` / `mold` / `wild`), records local crate RSS/timings, and supports `sccache` interop without double-wrapping.
 - **Stage 3 (`NativeRustcBackend`, opt-in -> default after parity gate):** Lowers resolved graph into `Unit` DAG (`petgraph`), invokes `build.rs` inside OS sandboxes (`cargo::` directive parser + `OUT_DIR`), launches `rustc` with `--emit=metadata,link` pipelining, and restores/stores deterministic units in `wolfrs-cache`.
 
 ### 2. Tooling & Linker Integration

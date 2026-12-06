@@ -116,12 +116,6 @@ fn low_resource_profile_completes_under_simulated_memory_pressure() {
         diagnostics.contains("pressure critical"),
         "pressure was not classified from the override: {diagnostics}"
     );
-    // The hosted jobserver withholds part of the pool under critical pressure;
-    // the build must still finish, so no token is ever starved.
-    assert!(
-        diagnostics.contains("jobserver on"),
-        "the hosted jobserver was not installed: {diagnostics}"
-    );
 }
 
 #[test]

@@ -10,7 +10,6 @@ authors.workspace = true
 wolfrs-config.workspace = true
 wolfrs-core.workspace = true
 wolfrs-store.workspace = true
-jobserver.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

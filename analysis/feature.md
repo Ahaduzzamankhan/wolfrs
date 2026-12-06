@@ -634,7 +634,7 @@
 - **`FEAT-PILOT-001` — Adaptive Resource & Jobserver Controller (`WolfPilot`)** `[WOLFRS Innovation]` | **P1** | **Beta**
   - **Description:** Adaptive compilation scheduler monitoring live RAM, swap pressure, CPU load, and per-crate RSS via `sysinfo`, dynamically adjusting jobserver concurrency tokens across `fast`, `balanced`, and `low-resource` profiles.
   - **User Benefit:** Prevents OOM kills, laptop UI freezes, and swap thrashing during heavy Rust builds while prioritizing critical-path crates.
-  - **Technical Behavior:** Hosts the GNU `make` jobserver (Unix pipe / Windows named semaphore) + lightweight wrapper/coordinator. When free RAM drops below profile threshold or active `rustc` RSS exceeds budget, `WolfPilot` withholds returned tokens until memory pressure subsides. Records per-crate peak RSS in SQLite to anticipate memory-heavy units (LTO, large generics).
+  - **Technical Behavior:** Lightweight wrapper/coordinator over Cargo's own GNU `make` jobserver (WOLFRS does not host one; the `jobserver` crate exposes no safe way to publish a client's auth string). When free RAM drops below profile threshold or active `rustc` RSS exceeds budget, `WolfPilot` withholds admission slots (a finished compiler keeps its slot for a drain window) until memory pressure subsides. Records per-crate peak RSS in SQLite to anticipate memory-heavy units (LTO, large generics).
   - **Implementation Requirements:** `wolfrs-build`, `sysinfo`, `jobserver`, `petgraph`, `rusqlite`.
   - **Dependencies:** `FEAT-BUILD-001`.
   - **Security/Perf:** Monitoring loop runs with minimal targeted `sysinfo::RefreshKind` polling (250–500 ms) to keep overhead <1% CPU.
