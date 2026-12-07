@@ -98,12 +98,23 @@ where
 /// wrapper, so a user running `wolfrs <something>` is never intercepted.
 fn compiler_wrapper_program(arguments: &[OsString]) -> Option<&Path> {
     std::env::var_os(SLOTS_ENV)?;
-    let program = Path::new(arguments.get(1)?);
-    if program.is_absolute() && program.is_file() {
-        Some(program)
-    } else {
-        None
+    wrapper_program(Path::new(arguments.get(1)?))
+}
+
+/// Recognizes the compiler argument of a `RUSTC_WRAPPER` invocation.
+///
+/// Cargo normally passes an absolute compiler path, but on some hosts it
+/// probes the wrapper with the bare name (`<wrapper> rustc -vV`), which the
+/// wrapper must forward through `PATH`.
+fn wrapper_program(program: &Path) -> Option<&Path> {
+    if program.is_absolute() {
+        return program.is_file().then_some(program);
     }
+    if program.components().count() != 1 {
+        return None;
+    }
+    let name = program.file_name().and_then(|name| name.to_str())?;
+    matches!(name, "rustc" | "rustc.exe").then_some(program)
 }
 
 /// Supervises one compiler launch and returns its exit code.
@@ -149,6 +160,22 @@ mod tests {
         &["self", "update"],
         &["self", "install-alias"],
     ];
+
+    #[test]
+    fn wrapper_program_accepts_absolute_files_and_bare_rustc() {
+        assert_eq!(
+            wrapper_program(Path::new("rustc")),
+            Some(Path::new("rustc"))
+        );
+        assert_eq!(
+            wrapper_program(Path::new("rustc.exe")),
+            Some(Path::new("rustc.exe"))
+        );
+        assert_eq!(wrapper_program(Path::new("build")), None);
+        assert_eq!(wrapper_program(Path::new("./rustc")), None);
+        assert_eq!(wrapper_program(Path::new("bin/rustc")), None);
+        assert_eq!(wrapper_program(Path::new("/nonexistent/rustc")), None);
+    }
 
     fn run_with(arguments: &[&str]) -> (u8, String, String) {
         let mut stdout = Vec::new();

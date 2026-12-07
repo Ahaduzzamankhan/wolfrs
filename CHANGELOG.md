@@ -8,6 +8,7 @@ All notable changes are documented here. The format is based on [Keep a Changelo
 - `dev`/`test` profiles disable debug info so `target/` stays close to 1 GiB; incremental compilation remains enabled.
 
 ### Fixed
+- `RUSTC_WRAPPER` detection accepts the bare compiler name Cargo uses when probing the wrapper on Apple Silicon (`<wrapper> rustc -vV`), not just an absolute compiler path. Previously every delegated build on `aarch64-apple-darwin` failed with `unrecognized subcommand 'rustc'`.
 - Resolver target filtering honors the requested triple: `SnapshotProvider` now carries the target instead of re-evaluating `cfg(...)` against the host, so resolving `x86_64-unknown-linux-gnu` on Windows includes `cfg(unix)` edges (and the reverse).
 - Optional-dependency re-feed receives the root feature requests and the active resolver kind, so a root that asks for an implicit optional-dependency feature (`features = ["extra"]`) now pulls that package in. Adds `SparseHttpRegistry::revalidate_crate_index` so the one-hour index freshness shortcut no longer hides `ETag` revalidation.
 - `wolfrs-download` single-flight no longer hangs followers: the leader's terminal outcome is published through a `watch` channel that stores its value, replacing the `Notify::notify_waiters` wait that lost wakeups. Followers now receive their own destination (copying the leader's verified file) and the leader's failure is reported instead of blocking.
