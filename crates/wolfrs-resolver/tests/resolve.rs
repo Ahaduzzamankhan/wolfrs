@@ -69,6 +69,83 @@ fn resolves_newest_satisfying_and_backtracks() {
     assert!(resolution.packages["b"].dependencies.contains("a"));
 }
 
+/// The real-world graph that motivated multi-version resolution: `sha2`
+/// 0.10.9 needs `cpufeatures ^0.2`, while `blake3` 1.8.9 needs
+/// `cpufeatures ^0.3`. Cargo locks both versions; the resolver must do the
+/// same instead of failing with "no solution".
+#[test]
+fn resolves_sha2_and_blake3_with_two_cpufeatures_versions() {
+    let mut snapshot = Snapshot::new();
+    snapshot.add(
+        "sha2",
+        vec![version(
+            "sha2",
+            "0.10.9",
+            vec![dep("cpufeatures", "^0.2.0"), dep("digest", "^0.10.7")],
+        )],
+    );
+    snapshot.add("digest", vec![version("digest", "0.10.7", vec![])]);
+    snapshot.add(
+        "blake3",
+        vec![version(
+            "blake3",
+            "1.8.9",
+            vec![
+                dep("cpufeatures", "^0.3.0"),
+                dep("cfg-if", "^1.0.0"),
+                dep("constant_time_eq", "^0.3.0"),
+            ],
+        )],
+    );
+    snapshot.add("cfg-if", vec![version("cfg-if", "1.0.0", vec![])]);
+    snapshot.add(
+        "constant_time_eq",
+        vec![version("constant_time_eq", "0.3.1", vec![])],
+    );
+    snapshot.add(
+        "cpufeatures",
+        vec![
+            version("cpufeatures", "0.2.17", vec![]),
+            version("cpufeatures", "0.3.1", vec![]),
+        ],
+    );
+
+    let resolution = resolve(
+        &snapshot,
+        &[root("sha2", "=0.10.9"), root("blake3", "=1.8.9")],
+        ResolverKind::V3,
+    )
+    .expect("multi-version resolve");
+
+    let older = resolution
+        .packages
+        .get("cpufeatures@0.2.17")
+        .expect("cpufeatures 0.2.17 is locked");
+    let newer = resolution
+        .packages
+        .get("cpufeatures@0.3.1")
+        .expect("cpufeatures 0.3.1 is locked");
+    assert_eq!(older.name, "cpufeatures");
+    assert_eq!(newer.name, "cpufeatures");
+    assert_eq!(older.version.to_string(), "0.2.17");
+    assert_eq!(newer.version.to_string(), "0.3.1");
+
+    assert!(
+        resolution.packages["sha2"]
+            .dependencies
+            .contains("cpufeatures@0.2.17"),
+        "sha2 -> {:?}",
+        resolution.packages["sha2"].dependencies
+    );
+    assert!(
+        resolution.packages["blake3"]
+            .dependencies
+            .contains("cpufeatures@0.3.1"),
+        "blake3 -> {:?}",
+        resolution.packages["blake3"].dependencies
+    );
+}
+
 #[test]
 fn yanked_versions_are_not_selected_when_unyanked_exist() {
     let mut snapshot = Snapshot::new();

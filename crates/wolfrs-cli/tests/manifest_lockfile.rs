@@ -119,6 +119,21 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+fn index_line_with_deps(name: &str, version: &str, cksum: &str, deps: &[(&str, &str)]) -> String {
+    let deps: Vec<String> = deps
+        .iter()
+        .map(|(dep, req)| {
+            format!(
+                "{{\"name\":\"{dep}\",\"req\":\"{req}\",\"features\":[],\"optional\":false,\"default_features\":true,\"target\":null,\"kind\":\"normal\"}}"
+            )
+        })
+        .collect();
+    format!(
+        "{{\"name\":\"{name}\",\"vers\":\"{version}\",\"deps\":[{}],\"cksum\":\"{cksum}\",\"features\":{{}},\"features2\":{{}},\"yanked\":false}}",
+        deps.join(",")
+    )
+}
+
 fn index_line(name: &str, version: &str, cksum: &str) -> String {
     format!(
         "{{\"name\":\"{name}\",\"vers\":\"{version}\",\"deps\":[],\"cksum\":\"{cksum}\",\"features\":{{}},\"features2\":{{}},\"yanked\":false}}"
@@ -537,6 +552,119 @@ fn install_warns_for_build_script_crate_under_default_policy() {
     assert!(
         stderr.contains("warning: crate `builder 1.2.3` triggers compile-time code execution"),
         "stderr missing policy warning: {stderr}"
+    );
+}
+
+/// Version-and-dependency aware variant of [`CrateSpec`] for graphs that lock
+/// two versions of one crate name.
+struct GraphSpec {
+    name: String,
+    versions: Vec<(String, Vec<(String, String)>)>,
+}
+
+fn graph_spec(name: &str, versions: &[(&str, &[(&str, &str)])]) -> GraphSpec {
+    GraphSpec {
+        name: name.to_owned(),
+        versions: versions
+            .iter()
+            .map(|(version, deps)| {
+                (
+                    (*version).to_owned(),
+                    deps.iter()
+                        .map(|(dep, req)| ((*dep).to_owned(), (*req).to_owned()))
+                        .collect(),
+                )
+            })
+            .collect(),
+    }
+}
+
+fn spawn_graph_registry(specs: &[GraphSpec]) -> String {
+    let mut index: HashMap<String, String> = HashMap::new();
+    let mut crates = CrateMap::new();
+    for spec in specs {
+        let mut body = String::new();
+        for (version, deps) in &spec.versions {
+            let manifest = format!(
+                "[package]\nname = \"{}\"\nversion = \"{version}\"\nedition = \"2021\"\n\n[lib]\nname = \"{}\"\npath = \"src/lib.rs\"\n",
+                spec.name,
+                spec.name.replace('-', "_")
+            );
+            let crate_spec = CrateSpec {
+                name: spec.name.clone(),
+                version: version.clone(),
+                manifest,
+                files: vec![(
+                    format!("{}-{version}/src/lib.rs", spec.name),
+                    "pub fn ok() {}\n".to_owned(),
+                )],
+            };
+            let bytes = crate_archive(&crate_spec);
+            let cksum = sha256_hex(&bytes);
+            let deps: Vec<(&str, &str)> = deps
+                .iter()
+                .map(|(dep, req)| (dep.as_str(), req.as_str()))
+                .collect();
+            body.push_str(&index_line_with_deps(&spec.name, version, &cksum, &deps));
+            body.push('\n');
+            crates.insert((spec.name.clone(), version.clone()), bytes);
+        }
+        index.insert(spec.name.clone(), body);
+    }
+    spawn_mock_registry(index, crates)
+}
+
+fn sha2_blake3_registry() -> String {
+    spawn_graph_registry(&[
+        graph_spec(
+            "sha2",
+            &[(
+                "0.10.9",
+                &[("cpufeatures", "^0.2.0"), ("digest", "^0.10.7")],
+            )],
+        ),
+        graph_spec("digest", &[("0.10.7", &[])]),
+        graph_spec("blake3", &[("1.8.9", &[("cpufeatures", "^0.3.0")])]),
+        graph_spec("cpufeatures", &[("0.2.17", &[]), ("0.3.1", &[])]),
+        graph_spec("cfg-if", &[("1.0.0", &[])]),
+    ])
+}
+
+#[test]
+fn multi_version_graph_locks_two_cpufeatures_versions() {
+    let home = TempDir::new().expect("home");
+    let dir = TempDir::new().expect("project");
+    let project = dir.path();
+    let base = sha2_blake3_registry();
+    write_project(project);
+    fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nsha2 = \"=0.10.9\"\nblake3 = \"=1.8.9\"\n",
+    )
+    .expect("write manifest");
+
+    let output = run_wolfrs(
+        &args_of(&["install"], config_args(&base)),
+        project,
+        home.path(),
+    );
+    assert_success(&output);
+
+    let lock = fs::read_to_string(project.join("Cargo.lock")).expect("read lock");
+    assert_eq!(
+        lock.matches("name = \"cpufeatures\"").count(),
+        2,
+        "both cpufeatures versions must be locked: {lock}"
+    );
+    assert!(lock.contains("version = \"0.2.17\""), "{lock}");
+    assert!(lock.contains("version = \"0.3.1\""), "{lock}");
+    assert!(
+        lock.contains("\"cpufeatures 0.2.17\""),
+        "sha2's dependency must be version-qualified: {lock}"
+    );
+    assert!(
+        lock.contains("\"cpufeatures 0.3.1\""),
+        "blake3's dependency must be version-qualified: {lock}"
     );
 }
 

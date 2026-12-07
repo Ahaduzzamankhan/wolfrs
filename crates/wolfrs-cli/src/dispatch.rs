@@ -19,8 +19,8 @@ use wolfrs_diagnostics::{MessageFormat, SCHEMA_VERSION};
 use wolfrs_download::DownloadCoordinator;
 use wolfrs_manifest::{
     CRATES_IO_SOURCE, Dependency, DependencyTable, LockedPackage, Lockfile, ManifestEditor,
-    ScaffoldOptions, ScaffoldResult, Workspace, dependency_string, find_project_root,
-    init as scaffold_init, new as scaffold_new, normalize_source,
+    ScaffoldOptions, ScaffoldResult, Workspace, find_project_root, init as scaffold_init,
+    new as scaffold_new, normalize_source,
 };
 use wolfrs_registry::{IndexVersion, RegistryBackend, SparseHttpRegistry};
 use wolfrs_security::{CompileTimeFacts, TrustPolicyEngine};
@@ -891,6 +891,10 @@ fn store_failure(error: wolfrs_store::StoreError) -> WolfError {
         .with_source(error)
 }
 
+fn resolve_failure(message: impl Into<String>) -> WolfError {
+    WolfError::for_domain(ErrorCode::new(ErrorDomain::Resolve, 1), message)
+}
+
 fn lock_failure(message: impl Into<String>) -> WolfError {
     WolfError::for_domain(ErrorCode::new(ErrorDomain::Store, 2), message)
         .with_remediation("Run `wolfrs update` without `--locked` to regenerate Cargo.lock.")
@@ -1088,6 +1092,104 @@ async fn resolve_project(
         }
     }
 
+    // The prefetch walk follows only each crate's newest version, but the
+    // multi-version resolver may select an older version whose extra (often
+    // optional, default-feature) dependencies were never queued. Close the
+    // candidate closure here: every version that satisfies a reachable
+    // requirement contributes its dependency names, and any missing index is
+    // fetched before solving.
+    for _ in 0..3 {
+        let Some(registry) = registry.as_ref() else {
+            break;
+        };
+        let mut referenced: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut visited: std::collections::BTreeSet<(String, String)> =
+            std::collections::BTreeSet::new();
+        // Seed from the workspace members' own requirements: the `roots`
+        // vector also carries member entry points whose requirement is `*`.
+        let mut pending: Vec<(String, semver::VersionReq)> = workspace
+            .members
+            .iter()
+            .flat_map(|member| {
+                member
+                    .dependencies
+                    .values()
+                    .chain(member.build_dependencies.values())
+                    .chain(member.dev_dependencies.values())
+            })
+            .filter(|dependency| !dependency.optional)
+            .map(|dependency| {
+                (
+                    dependency.package_name().to_owned(),
+                    dependency
+                        .version
+                        .clone()
+                        .unwrap_or(semver::VersionReq::STAR),
+                )
+            })
+            .collect();
+        let mut steps = 0usize;
+        while let Some((name, req)) = pending.pop() {
+            steps += 1;
+            if steps > 200_000 || member_names.contains(&name) {
+                continue;
+            }
+            for entry in snapshot.versions(&name) {
+                let Ok(version) = semver::Version::parse(&entry.vers) else {
+                    continue;
+                };
+                if !req.matches(&version) || !visited.insert((name.clone(), entry.vers.clone())) {
+                    continue;
+                }
+                for dependency in &entry.deps {
+                    if dependency.kind.as_deref() == Some("dev") {
+                        continue;
+                    }
+                    let actual = dependency
+                        .package
+                        .clone()
+                        .unwrap_or_else(|| dependency.name.clone());
+                    if member_names.contains(&actual) {
+                        continue;
+                    }
+                    referenced.insert(actual.clone());
+                    if let Ok(dep_req) = semver::VersionReq::parse(&dependency.req) {
+                        pending.push((actual, dep_req));
+                    }
+                }
+            }
+        }
+        let missing: Vec<String> = referenced
+            .into_iter()
+            .filter(|name| !seen.contains(name) && !snapshot.contains(name))
+            .collect();
+        if missing.is_empty() {
+            break;
+        }
+        for chunk in missing.chunks(PREFETCH_CONCURRENCY) {
+            let mut tasks = tokio::task::JoinSet::new();
+            for name in chunk {
+                seen.insert(name.clone());
+                let registry = registry.clone();
+                let name = name.clone();
+                tasks.spawn(async move {
+                    let result = registry.fetch_crate_index(&name).await;
+                    (name, result)
+                });
+            }
+            while let Some(joined) = tasks.join_next().await {
+                let Ok((name, result)) = joined else {
+                    continue;
+                };
+                let entries = result.map_err(WolfError::from)?;
+                for entry in &entries {
+                    versions.insert((name.clone(), entry.vers.clone()), entry.clone());
+                }
+                snapshot.add(&name, entries);
+            }
+        }
+    }
+
     progress::phase("🐾", "Resolving", "version graph");
     let host = wolfrs_core::TargetTriple::host();
     let msrv = workspace
@@ -1142,7 +1244,26 @@ fn build_lockfile(
         lock.metadata = previous.metadata.clone();
     }
     let source = registry_source(state);
-    for (name, package) in &state.resolution.packages {
+    // Cargo lock dependency strings carry a version only when the same crate
+    // name is locked more than once.
+    let mut version_counts: std::collections::BTreeMap<&str, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for package in state.resolution.packages.values() {
+        version_counts
+            .entry(package.name.as_str())
+            .or_default()
+            .insert(package.version.to_string());
+    }
+    let lock_dependency = |name: &str, version: &str, duplicated: bool| {
+        if duplicated {
+            format!("{name} {version}")
+        } else {
+            name.to_owned()
+        }
+    };
+
+    for package in state.resolution.packages.values() {
+        let name = &package.name;
         let version = package.version.to_string();
         let local = state.member_names.contains(name);
         let mut checksum = None;
@@ -1173,8 +1294,15 @@ fn build_lockfile(
         let mut dependencies: std::collections::BTreeSet<String> =
             std::collections::BTreeSet::new();
         for dependency in &package.dependencies {
-            if state.resolution.packages.contains_key(dependency) {
-                dependencies.insert(dependency_string(dependency, None));
+            if let Some(selected) = state.resolution.packages.get(dependency) {
+                let duplicated = version_counts
+                    .get(selected.name.as_str())
+                    .is_some_and(|set| set.len() > 1);
+                dependencies.insert(lock_dependency(
+                    &selected.name,
+                    &selected.version.to_string(),
+                    duplicated,
+                ));
             }
         }
         if local
@@ -1182,7 +1310,7 @@ fn build_lockfile(
                 .workspace
                 .members
                 .iter()
-                .find(|member| member.package.name.as_str() == name)
+                .find(|member| member.package.name.as_str() == name.as_str())
         {
             for dependency in member
                 .dependencies
@@ -1191,8 +1319,20 @@ fn build_lockfile(
                 .chain(member.dev_dependencies.values())
             {
                 let actual = dependency.package_name();
-                if state.resolution.packages.contains_key(actual) {
-                    dependencies.insert(dependency_string(actual, None));
+                for selected in state
+                    .resolution
+                    .packages
+                    .values()
+                    .filter(|selected| selected.name == actual)
+                {
+                    let duplicated = version_counts
+                        .get(selected.name.as_str())
+                        .is_some_and(|set| set.len() > 1);
+                    dependencies.insert(lock_dependency(
+                        &selected.name,
+                        &selected.version.to_string(),
+                        duplicated,
+                    ));
                 }
             }
         }
@@ -1646,7 +1786,8 @@ async fn hydrate_dependencies(
 
     let mut hydrated = Vec::new();
     let mut warnings = Vec::new();
-    for (name, package) in &state.resolution.packages {
+    for package in state.resolution.packages.values() {
+        let name = &package.name;
         if state.member_names.contains(name) {
             continue;
         }
@@ -2075,6 +2216,18 @@ async fn prepare_build(
             let lock_path = lock_path(&state);
             let previous = Lockfile::load_optional(&lock_path).map_err(WolfError::from)?;
             let lock = build_lockfile(&state, previous.as_ref())?;
+            // Never replace a complete lock with one that dropped most of the
+            // graph: optional/feature edges can still be missing from the
+            // native resolution, and losing packages breaks `--locked`.
+            if let Some(previous) = &previous
+                && lock.packages.len() * 10 < previous.packages.len() * 9
+            {
+                return Err(resolve_failure(format!(
+                    "native resolution produced {} packages but the existing lock has {}",
+                    lock.packages.len(),
+                    previous.packages.len()
+                )));
+            }
             commit_lockfile(global, &lock_path, &lock)?;
             let (store, hydrated, policy_warnings) =
                 hydrate_dependencies(&state, trust_policy, &allowlist).await?;

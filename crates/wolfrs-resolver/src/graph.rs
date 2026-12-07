@@ -18,12 +18,12 @@ impl DependencyGraph {
         let mut graph = DiGraph::new();
         let mut indices = std::collections::BTreeMap::new();
 
-        for name in resolution.packages.keys() {
-            let index = graph.add_node(name.clone());
-            indices.insert(name.clone(), index);
+        for (id, package) in &resolution.packages {
+            let index = graph.add_node(package.name.clone());
+            indices.insert(id.clone(), index);
         }
-        for (name, package) in &resolution.packages {
-            let from = indices[name];
+        for (id, package) in &resolution.packages {
+            let from = indices[id];
             for dependency in &package.dependencies {
                 if let Some(to) = indices.get(dependency) {
                     graph.add_edge(from, *to, String::new());
