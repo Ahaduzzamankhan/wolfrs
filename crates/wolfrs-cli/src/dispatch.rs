@@ -31,12 +31,14 @@ use crate::cli::{
     InfoArgs, InstallArgs, MetadataArgs, OutputFormat, RemoveArgs, ResourceProfile, SearchArgs,
     TreeArgs, TrustPolicyArg, UpdateArgs,
 };
+use crate::progress;
 
 /// Text produced by a completed command.
 ///
-/// Dispatch never writes to process streams directly. It returns the exact
-/// stdout/stderr text so the process boundary can handle broken pipes and tests
-/// can inspect both streams without global terminal state.
+/// Dispatch returns the exact stdout/stderr text so the process boundary can
+/// handle broken pipes and tests can inspect both streams. Long-running phases
+/// are the one exception: live progress is written straight to stderr by
+/// [`crate::progress`] so it appears while work is happening.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommandOutput {
     /// Command data or NDJSON success events.
@@ -902,7 +904,7 @@ async fn resolve_project(
     pin: Option<(&str, &str)>,
 ) -> Result<ProjectState, WolfError> {
     const PREFETCH_LIMIT: usize = 2048;
-    const PREFETCH_CONCURRENCY: usize = 8;
+    const PREFETCH_CONCURRENCY: usize = 32;
 
     let root = workspace_root(global)?;
     let workspace = Workspace::discover(&root, wolfrs_manifest::WorkspaceOptions::default())?;
@@ -1025,6 +1027,9 @@ async fn resolve_project(
             seen.insert(name.clone());
             fetched += 1;
         }
+        for name in &batch {
+            progress::transfer("Fetching", name);
+        }
         let mut tasks = tokio::task::JoinSet::new();
         for name in batch {
             let registry = registry.clone();
@@ -1050,8 +1055,24 @@ async fn resolve_project(
             }
             for entry in &entries {
                 versions.insert((name.clone(), entry.vers.clone()), entry.clone());
+            }
+            // Follow only the newest version's dependencies. Following every
+            // version drags in decades of historical dependencies (and their
+            // target-specific crates), which turns a small build into a crawl.
+            let newest = entries.iter().max_by(|left, right| {
+                match (
+                    semver::Version::parse(&left.vers),
+                    semver::Version::parse(&right.vers),
+                ) {
+                    (Ok(left), Ok(right)) => left.cmp(&right),
+                    _ => left.vers.cmp(&right.vers),
+                }
+            });
+            if let Some(entry) = newest {
                 for dependency in &entry.deps {
-                    if dependency.optional {
+                    // Dev-dependencies of transitive crates are never built by
+                    // Cargo; only workspace members' dev-dependencies are roots.
+                    if dependency.optional || dependency.kind.as_deref() == Some("dev") {
                         continue;
                     }
                     let actual = dependency
@@ -1067,6 +1088,7 @@ async fn resolve_project(
         }
     }
 
+    progress::phase("🐾", "Resolving", "version graph");
     let host = wolfrs_core::TargetTriple::host();
     let msrv = workspace
         .members
@@ -1644,6 +1666,7 @@ async fn hydrate_dependencies(
             let registry = state.registry.as_ref().ok_or_else(|| {
                 cli_failure("registry access is required to download dependencies")
             })?;
+            progress::transfer("Downloading", &format!("{name} v{version}"));
             let url = registry.download_url(name, &version, &entry.cksum).await?;
             let destination = downloads.join(format!("{name}-{version}.crate"));
             coordinator
@@ -1919,42 +1942,53 @@ async fn execute_cargo(
         passthrough: args.passthrough.args.clone(),
     };
 
+    let started = std::time::Instant::now();
+    let profile = if args.release { "release" } else { "dev" };
+
+    let mut fell_back = false;
     if command != CargoCommand::Clean {
-        let trust_policy = effective_trust_policy(global)?;
-        let allowlist = trusted_allowlist(global)?;
-        let offline = global.offline || global.frozen;
-
-        let locked = if offline {
-            hydrate_from_lock(&cwd, trust_policy, &allowlist)?
-        } else {
-            None
-        };
-        let (store, hydrated, sources) = match locked {
-            Some(lock) => {
-                warnings.extend(lock.warnings);
-                // The lockfile is authoritative on this path.
-                options.locked = true;
-                (lock.store, lock.hydrated, lock.sources)
+        progress::phase("🐾", "Resolving", "workspace dependencies");
+        match prepare_build(global, &mut options).await {
+            Ok(prepared) => {
+                cwd = prepared.cwd;
+                options.config = prepared.config;
+                warnings.extend(prepared.warnings);
+                progress::phase("🐾", "Prepared", "offline dependency tree");
             }
-            None => {
-                let state = resolve_project(global, None).await?;
-                cwd = state.workspace.root.clone();
-                let lock_path = lock_path(&state);
-                let previous = Lockfile::load_optional(&lock_path).map_err(WolfError::from)?;
-                let lock = build_lockfile(&state, previous.as_ref())?;
-                commit_lockfile(global, &lock_path, &lock)?;
-                let (store, hydrated, policy_warnings) =
-                    hydrate_dependencies(&state, trust_policy, &allowlist).await?;
-                warnings.extend(policy_warnings);
-                (store, hydrated, vec![registry_source(&state)])
+            Err(error) if error.code().domain() == ErrorDomain::Resolve => {
+                // Cargo permits two versions of one crate in a graph; the
+                // native resolver models one version per name. Rather than
+                // refuse to build, fall back to Cargo's own resolver so the
+                // command still produces output and an artifact. Security and
+                // storage failures still fail closed.
+                let reason = error.to_string();
+                let first = reason
+                    .lines()
+                    .next()
+                    .unwrap_or("dependency resolution failed");
+                let summary: String = if first.chars().count() > 160 {
+                    format!("{}...", first.chars().take(160).collect::<String>())
+                } else {
+                    first.to_owned()
+                };
+                warnings.push(format!("warning: {summary}"));
+                warnings.push(
+                    "warning: falling back to cargo's resolver; WolfPilot dependency hydration is disabled for this run"
+                        .to_owned(),
+                );
+                options.offline = false;
+                options.locked = false;
+                options.config = None;
+                fell_back = true;
             }
-        };
-
-        options.config = prepare_offline_sources(&cwd, &store, &hydrated, &sources)?;
-        warnings.extend(source_override_warnings(&cwd));
+            Err(error) => return Err(error),
+        }
     }
 
-    let mut runner = CargoRunner::new(cwd.clone()).with_env("CARGO_NET_OFFLINE", "true");
+    let mut runner = CargoRunner::new(cwd.clone());
+    if !fell_back {
+        runner = runner.with_env("CARGO_NET_OFFLINE", "true");
+    }
     if schedules_compilation(command) {
         let config = load_config(global)?;
         let invocation = pilot_invocation(&config, args, &cwd)?;
@@ -1970,7 +2004,14 @@ async fn execute_cargo(
         }
         runner = with_rustflags(runner, &invocation.plan.rustflags);
     }
+    let verb = progress_verb(command);
+    if command != CargoCommand::Clean {
+        progress::phase("⚙", verb, profile);
+    }
     let outcome = runner.run(command, &options).map_err(build_failure)?;
+    if command != CargoCommand::Clean {
+        progress::finish(outcome.success, profile, started.elapsed());
+    }
     let exit_code = outcome.exit_code(command).as_u8();
     let mut stderr = outcome.stderr;
     for warning in warnings {
@@ -1982,6 +2023,74 @@ async fn execute_cargo(
         stderr,
         exit_code,
     })
+}
+
+/// Everything one build needs before Cargo is launched.
+struct PreparedBuild {
+    cwd: PathBuf,
+    config: Option<PathBuf>,
+    warnings: Vec<String>,
+}
+
+/// Resolves, locks, and hydrates dependencies for a Cargo-delegated command.
+async fn prepare_build(
+    global: &GlobalArgs,
+    options: &mut BuildOptions,
+) -> Result<PreparedBuild, WolfError> {
+    let mut cwd = workspace_root(global)?;
+    let mut warnings = Vec::new();
+    let trust_policy = effective_trust_policy(global)?;
+    let allowlist = trusted_allowlist(global)?;
+    let offline = global.offline || global.frozen;
+
+    let locked = if offline {
+        hydrate_from_lock(&cwd, trust_policy, &allowlist)?
+    } else {
+        None
+    };
+    let (store, hydrated, sources) = match locked {
+        Some(lock) => {
+            warnings.extend(lock.warnings);
+            // The lockfile is authoritative on this path.
+            options.locked = true;
+            (lock.store, lock.hydrated, lock.sources)
+        }
+        None => {
+            let state = resolve_project(global, None).await?;
+            cwd = state.workspace.root.clone();
+            let lock_path = lock_path(&state);
+            let previous = Lockfile::load_optional(&lock_path).map_err(WolfError::from)?;
+            let lock = build_lockfile(&state, previous.as_ref())?;
+            commit_lockfile(global, &lock_path, &lock)?;
+            let (store, hydrated, policy_warnings) =
+                hydrate_dependencies(&state, trust_policy, &allowlist).await?;
+            warnings.extend(policy_warnings);
+            (store, hydrated, vec![registry_source(&state)])
+        }
+    };
+
+    let config = prepare_offline_sources(&cwd, &store, &hydrated, &sources)?;
+    warnings.extend(source_override_warnings(&cwd));
+    Ok(PreparedBuild {
+        cwd,
+        config,
+        warnings,
+    })
+}
+
+/// Human label for a command's main phase.
+fn progress_verb(command: CargoCommand) -> &'static str {
+    match command {
+        CargoCommand::Build => "Building",
+        CargoCommand::Check => "Checking",
+        CargoCommand::Run => "Running",
+        CargoCommand::Test => "Testing",
+        CargoCommand::Bench => "Benchmarking",
+        CargoCommand::Doc => "Documenting",
+        CargoCommand::Clean => "Cleaning",
+        CargoCommand::Fix => "Fixing",
+        CargoCommand::Package => "Packaging",
+    }
 }
 
 /// Returns whether `command` runs a compilation that `WolfPilot` can schedule.

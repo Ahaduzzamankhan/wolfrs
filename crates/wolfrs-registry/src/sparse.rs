@@ -18,6 +18,9 @@ use crate::model::{
     parse_search_response,
 };
 
+/// How long a cached index response is trusted without revalidation.
+const INDEX_FRESHNESS: Duration = Duration::from_secs(60 * 60);
+
 /// Cargo-compatible sparse HTTP registry client.
 #[derive(Clone, Debug)]
 pub struct SparseHttpRegistry {
@@ -149,6 +152,11 @@ impl SparseHttpRegistry {
                 .ok_or_else(|| RegistryError::Offline {
                     name: label.to_owned(),
                 });
+        }
+        if let Some(entry) = &cached
+            && entry.is_fresh(INDEX_FRESHNESS)
+        {
+            return Ok(entry.body.clone());
         }
 
         let mut request = self.client.get(url);

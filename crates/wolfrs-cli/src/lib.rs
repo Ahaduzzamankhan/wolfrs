@@ -11,6 +11,7 @@ mod cli;
 mod dispatch;
 mod output;
 mod policy;
+mod progress;
 mod version;
 
 pub use cli::{
@@ -55,6 +56,7 @@ where
     match ParsedCli::try_parse_from(arguments) {
         Ok(parsed) => {
             let format: MessageFormat = parsed.global.message_format.into();
+            progress::configure(parsed.global.quiet, format);
             let color = resolve_color(parsed.global.color, stderr_is_terminal);
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()

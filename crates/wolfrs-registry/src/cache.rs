@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +17,21 @@ pub struct CacheEntry {
     pub etag: Option<String>,
     /// `Last-Modified` returned by the server, when present.
     pub last_modified: Option<String>,
+    /// When the body file was last written, from its filesystem metadata.
+    pub fetched_at: Option<SystemTime>,
+}
+
+impl CacheEntry {
+    /// Returns whether the entry was written within `max_age`.
+    ///
+    /// A fresh entry can be used without a conditional HTTP request, which
+    /// keeps repeated builds from re-validating the whole dependency graph.
+    #[must_use]
+    pub fn is_fresh(&self, max_age: Duration) -> bool {
+        self.fetched_at
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age < max_age)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -61,6 +77,9 @@ impl IndexCache {
                 });
             }
         };
+        let fetched_at = fs::metadata(&body_path)
+            .and_then(|meta| meta.modified())
+            .ok();
         let metadata = match fs::read(&meta_path) {
             Ok(bytes) => serde_json::from_slice::<CacheMetadata>(&bytes).map_err(|error| {
                 RegistryError::Io {
@@ -80,6 +99,7 @@ impl IndexCache {
             body,
             etag: metadata.etag,
             last_modified: metadata.last_modified,
+            fetched_at,
         }))
     }
 

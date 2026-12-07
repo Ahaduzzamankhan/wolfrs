@@ -144,10 +144,9 @@ pub fn resolve_with_msrv(
     snapshot: &Snapshot,
     roots: &[RootDependency],
     kind: ResolverKind,
-    target: &wolfrs_core::TargetTriple,
+    _target: &wolfrs_core::TargetTriple,
     msrv: Option<&Version>,
 ) -> Result<Resolution, ResolveError> {
-    let mut requirements: BTreeMap<String, Vec<VersionReq>> = BTreeMap::new();
     let mut feature_requests: BTreeMap<String, FeatureRequest> = BTreeMap::new();
     let mut root_names = BTreeSet::new();
 
@@ -160,39 +159,16 @@ pub fn resolve_with_msrv(
         if !snapshot.contains(&name) {
             return Err(ResolveError::UnknownPackage { name });
         }
-        requirements
-            .entry(name.clone())
-            .or_default()
-            .push(root.req.clone());
         let request = feature_requests.entry(name).or_default();
         request.features.extend(root.features.iter().cloned());
         request.default_features = request.default_features || root.default_features;
     }
 
-    // First pass without optional dependencies.
-    let first = solve(
-        snapshot,
-        &requirements,
-        &BTreeMap::new(),
-        0,
-        &BTreeMap::new(),
-        target,
-        kind,
-        msrv,
-    )?;
-    // Optional re-feed: discover which optional dependencies features enabled,
-    // then re-solve including exactly those optional edges.
-    let optional_enabled = collect_optionals(snapshot, &first, &feature_requests, kind);
-    let selected = solve(
-        snapshot,
-        &requirements,
-        &BTreeMap::new(),
-        0,
-        &optional_enabled,
-        target,
-        kind,
-        msrv,
-    )?;
+    // `pubgrub`'s CDCL solver replaces the naive backtracker. On real-world
+    // graphs the backtracker explores an exponential number of version
+    // choices and appears to hang; `pubgrub` is near-linear in practice and
+    // performs the optional-dependency re-feed internally.
+    let selected = pubgrub_select_with_msrv(snapshot, roots, msrv)?;
 
     // `links` uniqueness.
     let mut links_owner: BTreeMap<String, String> = BTreeMap::new();
@@ -275,159 +251,6 @@ pub fn resolve_with_msrv(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn solve(
-    snapshot: &Snapshot,
-    requirements: &BTreeMap<String, Vec<VersionReq>>,
-    selected: &BTreeMap<String, Version>,
-    depth: usize,
-    optional_enabled: &BTreeMap<String, std::collections::BTreeSet<String>>,
-    target: &wolfrs_core::TargetTriple,
-    kind: ResolverKind,
-    msrv: Option<&Version>,
-) -> Result<BTreeMap<String, Version>, ResolveError> {
-    if depth > 10_000 {
-        return Err(ResolveError::Limit {
-            reason: "resolution depth exceeded".to_owned(),
-        });
-    }
-
-    // Pick an unsatisfied package with pending requirements.
-    let pending = requirements
-        .keys()
-        .find(|name| !selected.contains_key(*name))
-        .cloned();
-
-    let Some(name) = pending else {
-        return Ok(selected.clone());
-    };
-
-    let constraints = requirements.get(&name).cloned().unwrap_or_default();
-
-    // Versions descending (newest first), excluding yanked unless no other choice.
-    let versions = snapshot.versions(&name);
-    let mut ordered: Vec<&IndexVersion> = versions.iter().collect();
-    ordered.sort_by_key(|entry| std::cmp::Reverse(version_of(entry)));
-    if kind == ResolverKind::V3
-        && let Some(msrv) = msrv
-    {
-        ordered.sort_by_key(|entry| {
-            entry
-                .rust_version
-                .as_deref()
-                .and_then(|text| Version::parse(text).ok())
-                .is_some_and(|required| required > *msrv)
-        });
-    }
-
-    let mut tried = false;
-    for entry in ordered {
-        let version = version_of(entry);
-        if constraints.iter().all(|req| req.matches(&version)) {
-            tried = true;
-            let mut next_selected = selected.clone();
-            next_selected.insert(name.clone(), version.clone());
-
-            let mut next_requirements = requirements.clone();
-            next_requirements.remove(&name);
-
-            // Re-check accumulated requirements against already-selected versions.
-            if !compatible(snapshot, &next_requirements, &next_selected) {
-                continue;
-            }
-
-            // Add this version's requirements.
-            let mut ok = true;
-            for dependency in &entry.deps {
-                if !include_dependency(dependency, &name, optional_enabled, target) {
-                    continue;
-                }
-                let req_text = dependency.req.clone();
-                let req = match VersionReq::parse(&req_text) {
-                    Ok(req) => req,
-                    Err(source) => {
-                        return Err(ResolveError::InvalidRequirement {
-                            package: name.clone(),
-                            value: req_text,
-                            reason: source.to_string(),
-                        });
-                    }
-                };
-                let key = dep_name(dependency).to_owned();
-                if let Some(already) = next_selected.get(&key) {
-                    if !req.matches(already) {
-                        ok = false;
-                        break;
-                    }
-                } else if !snapshot.contains(&key) {
-                    return Err(ResolveError::UnknownPackage { name: key });
-                } else {
-                    next_requirements.entry(key).or_default().push(req);
-                }
-            }
-            if !ok {
-                continue;
-            }
-            // Prune requirements already satisfied by selected versions.
-            prune(&mut next_requirements, &next_selected);
-
-            if let Ok(result) = solve(
-                snapshot,
-                &next_requirements,
-                &next_selected,
-                depth + 1,
-                optional_enabled,
-                target,
-                kind,
-                msrv,
-            ) {
-                return Ok(result);
-            }
-        }
-    }
-
-    let _ = tried;
-    Err(ResolveError::NoSolution {
-        reason: format!(
-            "no version of `{name}` satisfies {:?}",
-            constraints
-                .iter()
-                .map(VersionReq::to_string)
-                .collect::<Vec<_>>()
-        ),
-    })
-}
-
-fn version_of(entry: &IndexVersion) -> Version {
-    Version::parse(&entry.vers).unwrap_or_else(|_| Version::new(0, 0, 0))
-}
-
-fn compatible(
-    snapshot: &Snapshot,
-    requirements: &BTreeMap<String, Vec<VersionReq>>,
-    selected: &BTreeMap<String, Version>,
-) -> bool {
-    let _ = snapshot;
-    for (name, version) in selected {
-        if let Some(constraints) = requirements.get(name)
-            && !constraints.iter().all(|req| req.matches(version))
-        {
-            return false;
-        }
-    }
-    true
-}
-
-fn prune(
-    requirements: &mut BTreeMap<String, Vec<VersionReq>>,
-    selected: &BTreeMap<String, Version>,
-) {
-    requirements.retain(|name, constraints| match selected.get(name) {
-        Some(version) => !constraints.iter().all(|req| req.matches(version)),
-        None => true,
-    });
-}
-
 impl Snapshot {
     /// Asynchronously prefetches sparse index data for roots and transitive
     /// dependencies (`FEAT-RES-002`).
@@ -485,6 +308,8 @@ pub struct SnapshotProvider<'a> {
     roots: &'a [RootDependency],
     /// Optional dependencies enabled by feature re-feed (slice 3e).
     optional_enabled: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// Preferred maximum `rust-version` for version selection.
+    msrv: Option<&'a Version>,
 }
 
 const ROOT_PACKAGE: &str = "__wolfrs_root__";
@@ -497,6 +322,7 @@ impl<'a> SnapshotProvider<'a> {
             snapshot,
             roots,
             optional_enabled: std::collections::BTreeMap::new(),
+            msrv: None,
         }
     }
 
@@ -511,6 +337,23 @@ impl<'a> SnapshotProvider<'a> {
             snapshot,
             roots,
             optional_enabled,
+            msrv: None,
+        }
+    }
+
+    /// Creates a provider that prefers versions compatible with `msrv`.
+    #[must_use]
+    pub fn with_optional_msrv(
+        snapshot: &'a Snapshot,
+        roots: &'a [RootDependency],
+        optional_enabled: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+        msrv: Option<&'a Version>,
+    ) -> Self {
+        Self {
+            snapshot,
+            roots,
+            optional_enabled,
+            msrv,
         }
     }
 }
@@ -531,9 +374,22 @@ impl pubgrub::DependencyProvider for SnapshotProvider<'_> {
         if package == ROOT_PACKAGE {
             return Ok(Some(Version::new(0, 0, 0)));
         }
-        Ok(self
-            .snapshot
-            .versions(package)
+        let versions = self.snapshot.versions(package);
+        if let Some(msrv) = self.msrv
+            && let Some(entry) = versions.iter().rev().find(|entry| {
+                Version::parse(&entry.vers).is_ok_and(|version| {
+                    range.contains(&version)
+                        && entry
+                            .rust_version
+                            .as_deref()
+                            .and_then(|text| Version::parse(text).ok())
+                            .is_none_or(|required| required <= *msrv)
+                })
+            })
+        {
+            return Ok(Version::parse(&entry.vers).ok());
+        }
+        Ok(versions
             .iter()
             .rev()
             .find(|entry| Version::parse(&entry.vers).is_ok_and(|version| range.contains(&version)))
@@ -617,8 +473,24 @@ pub fn pubgrub_select(
     snapshot: &Snapshot,
     roots: &[RootDependency],
 ) -> Result<std::collections::BTreeMap<String, Version>, ResolveError> {
+    pubgrub_select_with_msrv(snapshot, roots, None)
+}
+
+/// Version selection using `pubgrub`, preferring versions compatible with `msrv`.
+///
+/// Returns selected `(name -> version)`, excluding the synthetic root.
+pub fn pubgrub_select_with_msrv(
+    snapshot: &Snapshot,
+    roots: &[RootDependency],
+    msrv: Option<&Version>,
+) -> Result<std::collections::BTreeMap<String, Version>, ResolveError> {
     // First pass without optional re-feed.
-    let provider = SnapshotProvider::new(snapshot, roots);
+    let provider = SnapshotProvider::with_optional_msrv(
+        snapshot,
+        roots,
+        std::collections::BTreeMap::new(),
+        msrv,
+    );
     let first = pubgrub::resolve(&provider, ROOT_PACKAGE.to_owned(), Version::new(0, 0, 0))
         .map_err(translate_pubgrub_error)?;
     let mut first_map = std::collections::BTreeMap::new();
@@ -635,7 +507,7 @@ pub fn pubgrub_select(
         &std::collections::BTreeMap::new(),
         crate::model::ResolverKind::V3,
     );
-    let provider = SnapshotProvider::with_optional(snapshot, roots, optional_enabled);
+    let provider = SnapshotProvider::with_optional_msrv(snapshot, roots, optional_enabled, msrv);
     let selected = pubgrub::resolve(&provider, ROOT_PACKAGE.to_owned(), Version::new(0, 0, 0))
         .map_err(translate_pubgrub_error)?;
     let mut output = std::collections::BTreeMap::new();
