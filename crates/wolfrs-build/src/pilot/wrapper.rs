@@ -16,13 +16,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use wolfrs_config::ResourceProfile;
 
 use crate::pilot::admission;
 use crate::pilot::controller::{self, Pressure};
 use crate::pilot::telemetry::CrateProfiles;
-use crate::pilot::{cgroup, monitor};
+use crate::pilot::{ProcessPriority, budget, cgroup, monitor};
 
 /// Set to `1`/`true` to make the wrapper a transparent passthrough.
 pub const DISABLE_ENV: &str = "WOLFRS_PILOT_DISABLE";
@@ -38,6 +40,15 @@ pub const TELEMETRY_ENV: &str = "WOLFRS_PILOT_TELEMETRY";
 pub const DATABASE_ENV: &str = "WOLFRS_PILOT_DATABASE";
 /// Absolute path to the `nice` utility, when low process priority is enabled.
 pub const NICE_ENV: &str = "WOLFRS_PILOT_NICE";
+/// Requested compiler priority (`normal` or `low`).
+pub const PRIORITY_ENV: &str = "WOLFRS_PILOT_PRIORITY";
+
+/// Windows `BELOW_NORMAL_PRIORITY_CLASS` creation flag.
+///
+/// `CommandExt::creation_flags` is safe, unlike calling `SetPriorityClass`
+/// after spawn, so Windows priority control needs no `unsafe` block.
+#[cfg(windows)]
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 /// How long a launch waits for a slot before running unadmitted.
 pub const ADMISSION_TIMEOUT: Duration = Duration::from_secs(300);
 /// Priority increment applied through `nice` for the `low` priority setting.
@@ -72,6 +83,8 @@ pub struct WrapperEnvironment {
     pub telemetry: Option<PathBuf>,
     /// Trusted `nice` executable used to lower compiler priority.
     pub nice: Option<PathBuf>,
+    /// Requested compiler priority.
+    pub priority: ProcessPriority,
 }
 
 impl WrapperEnvironment {
@@ -103,12 +116,20 @@ impl WrapperEnvironment {
         let nice = lookup(NICE_ENV)
             .map(PathBuf::from)
             .filter(|path| path.is_absolute() && path.is_file());
+        let priority = lookup(PRIORITY_ENV)
+            .and_then(|value| {
+                value
+                    .to_str()
+                    .and_then(|text| ProcessPriority::parse(text).ok())
+            })
+            .unwrap_or_default();
         Self {
             slots,
             profile,
             state_dir,
             telemetry,
             nice,
+            priority,
         }
     }
 
@@ -161,10 +182,24 @@ pub fn run(
         let snapshot = monitor::sample();
         let limits = cgroup::CgroupLimits::read();
         let pressure = controller::classify(&snapshot, environment.profile, &limits);
-        let slots = effective_slots(environment.slots, pressure);
+        let live = budget::read(directory);
+        let slots = granted_slots(environment.slots, live, pressure);
         admission::acquire(&directory.join("slots"), slots, ADMISSION_TIMEOUT).ok()
     });
     supervise(rustc, arguments, environment, guard)
+}
+
+/// Returns the slot ceiling for one launch.
+///
+/// The live budget written by the build driver bounds the static plan, then
+/// the pressure reading taken at launch shrinks it further. A missing budget
+/// leaves the static plan untouched.
+#[must_use]
+pub fn granted_slots(configured: usize, live: Option<usize>, pressure: Pressure) -> usize {
+    let ceiling = live
+        .filter(|live| *live > 0)
+        .map_or(configured, |live| configured.min(live));
+    effective_slots(ceiling, pressure)
 }
 
 /// Returns the slot count to use for a pressure reading.
@@ -209,6 +244,12 @@ fn supervise(
         }
         None => Command::new(rustc),
     };
+    #[cfg(windows)]
+    if environment.priority == ProcessPriority::Low {
+        // The child is created below normal priority directly, so there is no
+        // window where a compiler runs at full priority.
+        command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS);
+    }
     let mut child = command
         .args(arguments)
         .spawn()
@@ -319,6 +360,16 @@ mod tests {
     }
 
     #[test]
+    fn a_live_budget_overrides_the_static_plan() {
+        assert_eq!(granted_slots(8, Some(3), Pressure::Calm), 3);
+        assert_eq!(granted_slots(8, Some(3), Pressure::Critical), 1);
+        // A live budget never raises the plan it belongs to.
+        assert_eq!(granted_slots(4, Some(9), Pressure::Calm), 4);
+        assert_eq!(granted_slots(4, None, Pressure::Calm), 4);
+        assert_eq!(granted_slots(4, Some(0), Pressure::Calm), 4);
+    }
+
+    #[test]
     fn environment_is_read_from_known_keys_only() {
         let values: BTreeMap<&str, OsString> = BTreeMap::from([
             (SLOTS_ENV, OsString::from("6")),
@@ -326,6 +377,7 @@ mod tests {
             (STATE_ENV, OsString::from("/tmp/state")),
             (TELEMETRY_ENV, OsString::from("1")),
             (DATABASE_ENV, OsString::from("/tmp/db.sqlite")),
+            (PRIORITY_ENV, OsString::from("low")),
             ("SECRET_TOKEN", OsString::from("super-secret")),
         ]);
         let environment = WrapperEnvironment::from_lookup(|key| values.get(key).cloned());
@@ -334,6 +386,7 @@ mod tests {
         assert_eq!(environment.state_dir, Some(PathBuf::from("/tmp/state")));
         assert_eq!(environment.telemetry, Some(PathBuf::from("/tmp/db.sqlite")));
         assert_eq!(environment.nice, None);
+        assert_eq!(environment.priority, ProcessPriority::Low);
         assert!(!environment.disabled_flag(None));
     }
 
@@ -366,6 +419,7 @@ mod tests {
                 state_dir: None,
                 telemetry: None,
                 nice: None,
+                priority: ProcessPriority::Normal,
             }
         );
     }

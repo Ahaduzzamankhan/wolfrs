@@ -226,8 +226,10 @@ async fn fetch_index_caches_and_revalidates_with_etag() {
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].vers, "1.0.0");
 
+    // The resolver-facing call trusts the fresh cache; the explicit
+    // revalidation API is what issues the conditional request.
     let second = registry
-        .fetch_crate_index("a")
+        .revalidate_crate_index("a")
         .await
         .expect("conditional fetch");
     assert_eq!(second.len(), 1);

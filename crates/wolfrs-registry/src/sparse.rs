@@ -139,11 +139,37 @@ impl SparseHttpRegistry {
         .map_err(|source| RegistryError::Task { source })?
     }
 
+    /// Fetches a crate index entry, always revalidating any cached copy.
+    ///
+    /// [`RegistryBackend::fetch_crate_index`] trusts a cache entry younger than
+    /// one hour so resolver prefetching does not re-request the same index on
+    /// every lookup. This method skips that shortcut and issues a conditional
+    /// request, returning the cached body on `304 Not Modified`.
+    pub async fn revalidate_crate_index(
+        &self,
+        name: &str,
+    ) -> Result<Vec<IndexVersion>, RegistryError> {
+        let path = crate_index_path(name)?;
+        let url = format!("{}/{path}", self.http_url);
+        let body = self.fetch_cached_with(&path, &url, name, false).await?;
+        parse_index(&body, name)
+    }
+
     async fn fetch_cached(
         &self,
         key: &str,
         url: &str,
         label: &str,
+    ) -> Result<Vec<u8>, RegistryError> {
+        self.fetch_cached_with(key, url, label, true).await
+    }
+
+    async fn fetch_cached_with(
+        &self,
+        key: &str,
+        url: &str,
+        label: &str,
+        allow_fresh: bool,
     ) -> Result<Vec<u8>, RegistryError> {
         let cached = self.cached(key).await?;
         if self.options.offline {
@@ -153,7 +179,8 @@ impl SparseHttpRegistry {
                     name: label.to_owned(),
                 });
         }
-        if let Some(entry) = &cached
+        if allow_fresh
+            && let Some(entry) = &cached
             && entry.is_fresh(INDEX_FRESHNESS)
         {
             return Ok(entry.body.clone());

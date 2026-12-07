@@ -144,7 +144,7 @@ pub fn resolve_with_msrv(
     snapshot: &Snapshot,
     roots: &[RootDependency],
     kind: ResolverKind,
-    _target: &wolfrs_core::TargetTriple,
+    target: &wolfrs_core::TargetTriple,
     msrv: Option<&Version>,
 ) -> Result<Resolution, ResolveError> {
     let mut feature_requests: BTreeMap<String, FeatureRequest> = BTreeMap::new();
@@ -168,7 +168,8 @@ pub fn resolve_with_msrv(
     // graphs the backtracker explores an exponential number of version
     // choices and appears to hang; `pubgrub` is near-linear in practice and
     // performs the optional-dependency re-feed internally.
-    let selected = pubgrub_select_with_msrv(snapshot, roots, msrv)?;
+    let selected =
+        pubgrub_select_with_target(snapshot, roots, target, msrv, kind, &feature_requests)?;
 
     // `links` uniqueness.
     let mut links_owner: BTreeMap<String, String> = BTreeMap::new();
@@ -310,6 +311,8 @@ pub struct SnapshotProvider<'a> {
     optional_enabled: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// Preferred maximum `rust-version` for version selection.
     msrv: Option<&'a Version>,
+    /// Target whose `cfg(...)` predicates decide which edges exist.
+    target: &'a wolfrs_core::TargetTriple,
 }
 
 const ROOT_PACKAGE: &str = "__wolfrs_root__";
@@ -317,12 +320,17 @@ const ROOT_PACKAGE: &str = "__wolfrs_root__";
 impl<'a> SnapshotProvider<'a> {
     /// Creates a provider; `roots` supply the synthetic root's constraints.
     #[must_use]
-    pub fn new(snapshot: &'a Snapshot, roots: &'a [RootDependency]) -> Self {
+    pub fn new(
+        snapshot: &'a Snapshot,
+        roots: &'a [RootDependency],
+        target: &'a wolfrs_core::TargetTriple,
+    ) -> Self {
         Self {
             snapshot,
             roots,
             optional_enabled: std::collections::BTreeMap::new(),
             msrv: None,
+            target,
         }
     }
 
@@ -332,12 +340,14 @@ impl<'a> SnapshotProvider<'a> {
         snapshot: &'a Snapshot,
         roots: &'a [RootDependency],
         optional_enabled: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+        target: &'a wolfrs_core::TargetTriple,
     ) -> Self {
         Self {
             snapshot,
             roots,
             optional_enabled,
             msrv: None,
+            target,
         }
     }
 
@@ -348,12 +358,14 @@ impl<'a> SnapshotProvider<'a> {
         roots: &'a [RootDependency],
         optional_enabled: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
         msrv: Option<&'a Version>,
+        target: &'a wolfrs_core::TargetTriple,
     ) -> Self {
         Self {
             snapshot,
             roots,
             optional_enabled,
             msrv,
+            target,
         }
     }
 }
@@ -438,12 +450,7 @@ impl pubgrub::DependencyProvider for SnapshotProvider<'_> {
                     name: package.clone(),
                 })?;
         for dependency in &entry.deps {
-            if !include_dependency(
-                dependency,
-                package,
-                &self.optional_enabled,
-                &wolfrs_core::TargetTriple::host(),
-            ) {
+            if !include_dependency(dependency, package, &self.optional_enabled, self.target) {
                 continue;
             }
             let req_text = dependency.req.clone();
@@ -484,12 +491,32 @@ pub fn pubgrub_select_with_msrv(
     roots: &[RootDependency],
     msrv: Option<&Version>,
 ) -> Result<std::collections::BTreeMap<String, Version>, ResolveError> {
+    pubgrub_select_with_target(
+        snapshot,
+        roots,
+        &wolfrs_core::TargetTriple::host(),
+        msrv,
+        crate::model::ResolverKind::V3,
+        &std::collections::BTreeMap::new(),
+    )
+}
+
+/// Version selection for one target, resolver kind, and root feature request set.
+fn pubgrub_select_with_target(
+    snapshot: &Snapshot,
+    roots: &[RootDependency],
+    target: &wolfrs_core::TargetTriple,
+    msrv: Option<&Version>,
+    kind: crate::model::ResolverKind,
+    feature_requests: &BTreeMap<String, FeatureRequest>,
+) -> Result<std::collections::BTreeMap<String, Version>, ResolveError> {
     // First pass without optional re-feed.
     let provider = SnapshotProvider::with_optional_msrv(
         snapshot,
         roots,
         std::collections::BTreeMap::new(),
         msrv,
+        target,
     );
     let first = pubgrub::resolve(&provider, ROOT_PACKAGE.to_owned(), Version::new(0, 0, 0))
         .map_err(translate_pubgrub_error)?;
@@ -500,14 +527,12 @@ pub fn pubgrub_select_with_msrv(
         }
     }
     // Optional re-feed + re-solve (slice 3e): enable optionals discovered in
-    // first-pass feature unification, then re-run `pubgrub::resolve`.
-    let optional_enabled = collect_optionals(
-        snapshot,
-        &first_map,
-        &std::collections::BTreeMap::new(),
-        crate::model::ResolverKind::V3,
-    );
-    let provider = SnapshotProvider::with_optional_msrv(snapshot, roots, optional_enabled, msrv);
+    // first-pass feature unification, then re-run `pubgrub::resolve`. The
+    // root's own feature requests must participate, or a root asking for an
+    // implicit optional-dependency feature would never pull it in.
+    let optional_enabled = collect_optionals(snapshot, &first_map, feature_requests, kind);
+    let provider =
+        SnapshotProvider::with_optional_msrv(snapshot, roots, optional_enabled, msrv, target);
     let selected = pubgrub::resolve(&provider, ROOT_PACKAGE.to_owned(), Version::new(0, 0, 0))
         .map_err(translate_pubgrub_error)?;
     let mut output = std::collections::BTreeMap::new();

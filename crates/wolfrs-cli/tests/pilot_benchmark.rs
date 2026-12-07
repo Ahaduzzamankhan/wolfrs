@@ -144,30 +144,46 @@ impl Workspace {
         }
     }
 
-    fn ensure_cargo_build(&self, jobs: usize) -> Measurement {
+    fn ensure_cargo_build(&self, jobs: usize, release: bool, label: &'static str) -> Measurement {
         self.clean();
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let mut command = Command::new(cargo);
+        command.args(["build", "--quiet", "--jobs", &jobs.to_string()]);
+        if release {
+            command.arg("--release");
+        }
         command
-            .args(["build", "--quiet", "--jobs", &jobs.to_string()])
             .current_dir(&self.root)
             .env("CARGO_TARGET_DIR", self.root.join("target"))
             .env("CARGO_NET_OFFLINE", "true");
-        measure("cargo -j", command)
+        measure(label, command)
     }
 
-    fn ensure_wolfrs_build(&self, profile: &str, label: &'static str) -> Measurement {
+    fn ensure_wolfrs_build(
+        &self,
+        profile: &str,
+        label: &'static str,
+        release: bool,
+        environment: &[(&str, &str)],
+    ) -> Measurement {
         self.clean();
         let mut command = Command::new(assert_cmd::cargo::cargo_bin("wolfrs"));
+        command.args(["build", "--quiet", "--profile-resource", profile]);
+        if release {
+            command.arg("--release");
+        }
         command
-            .args(["build", "--quiet", "--profile-resource", profile])
             .current_dir(&self.root)
             .env("WOLFRS_HOME", self.home.join(format!("wolfrs-{profile}")))
             .env("CARGO_HOME", self.home.join("cargo-home"))
             .env("USERPROFILE", &self.home)
             .env("HOME", &self.home)
             .env_remove("CARGO_TARGET_DIR")
-            .env_remove("CI");
+            .env_remove("CI")
+            .env_remove("WOLFRS_PILOT_MEMORY_OVERRIDE");
+        for (key, value) in environment {
+            command.env(key, value);
+        }
         measure(label, command)
     }
 }
@@ -218,18 +234,27 @@ fn mib(bytes: u64) -> f64 {
 fn wolfpilot_versus_static_jobs_baseline() {
     let workspace = Workspace::new();
     let cores = std::thread::available_parallelism().map_or(1, |count| count.get());
+    // 100 MiB free of 4 GiB: critical for every profile. This exercises the
+    // same path a real memory-capped cgroup would trigger, without needing an
+    // OOM-prone build.
+    let constrained = [("WOLFRS_PILOT_MEMORY_OVERRIDE", "104857600:4294967296")];
     let measurements = [
-        workspace.ensure_cargo_build(cores),
-        workspace.ensure_wolfrs_build("low-resource", "wolfrs low-resource"),
-        workspace.ensure_wolfrs_build("fast", "wolfrs fast"),
+        workspace.ensure_cargo_build(cores, false, "cargo -j (debug)"),
+        workspace.ensure_wolfrs_build("low-resource", "low-resource (debug)", false, &[]),
+        workspace.ensure_wolfrs_build("fast", "fast (debug)", false, &[]),
+        workspace.ensure_cargo_build(cores, true, "cargo -j (release)"),
+        workspace.ensure_wolfrs_build("low-resource", "low-resource (release)", true, &[]),
+        workspace.ensure_wolfrs_build("fast", "fast (release)", true, &[]),
+        workspace.ensure_wolfrs_build(
+            "low-resource",
+            "low-resource (critical)",
+            false,
+            &constrained,
+        ),
     ];
     println!(
         "\nWolfPilot baseline: {LIBRARIES} libraries x {FUNCTIONS} functions, {cores} logical cores, {}",
         std::env::consts::OS
-    );
-    println!(
-        "{:<24}{:>12}{:>16}",
-        "configuration", "wall (s)", "peak RSS (MiB)"
     );
     for measurement in &measurements {
         println!(

@@ -95,6 +95,20 @@ impl TokenController {
         }
     }
 
+    /// Restores a controller at a known budget.
+    ///
+    /// The live telemetry loop uses this to continue from the plan the build
+    /// driver already applied instead of recomputing a fresh ceiling.
+    #[must_use]
+    pub fn resume(profile: ResourceProfile, cap: usize, current: usize) -> Self {
+        let cap = cap.max(1);
+        Self {
+            profile,
+            cap,
+            current: current.clamp(1, cap),
+        }
+    }
+
     /// Returns the profile this controller was created for.
     #[must_use]
     pub const fn profile(&self) -> ResourceProfile {

@@ -99,6 +99,21 @@ fn assert_success(output: &Output) {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_low_priority_is_published_to_the_compiler_wrapper() {
+    let project = Project::new();
+    let configured = project.run(&["config", "set", "build.process-priority", "low"]);
+    assert_success(&configured);
+    let output = project.run(&["build"]);
+    assert_success(&output);
+    let diagnostics = stderr(&output);
+    assert!(
+        diagnostics.contains("priority low"),
+        "Windows priority was not applied: {diagnostics}"
+    );
+}
+
 #[test]
 fn low_resource_profile_completes_under_simulated_memory_pressure() {
     let project = Project::new();

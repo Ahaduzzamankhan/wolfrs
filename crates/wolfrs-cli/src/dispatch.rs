@@ -1989,6 +1989,7 @@ async fn execute_cargo(
     if !fell_back {
         runner = runner.with_env("CARGO_NET_OFFLINE", "true");
     }
+    let mut watch = None;
     if schedules_compilation(command) {
         let config = load_config(global)?;
         let invocation = pilot_invocation(&config, args, &cwd)?;
@@ -2003,12 +2004,25 @@ async fn execute_cargo(
             runner = runner.with_env(key, value);
         }
         runner = with_rustflags(runner, &invocation.plan.rustflags);
+        // Keep the admission budget current while Cargo runs: the plan is a
+        // snapshot, but memory can tighten mid-build.
+        watch = Some(pilot::Watch::start(
+            &invocation.state_dir,
+            pilot::TokenController::resume(
+                invocation.plan.profile,
+                invocation.plan.jobs,
+                invocation.plan.jobs,
+            ),
+        ));
     }
     let verb = progress_verb(command);
     if command != CargoCommand::Clean {
         progress::phase("⚙", verb, profile);
     }
     let outcome = runner.run(command, &options).map_err(build_failure)?;
+    // Stop the sampler before reporting so the budget file does not outlive
+    // the build it describes.
+    drop(watch);
     if command != CargoCommand::Clean {
         progress::finish(outcome.success, profile, started.elapsed());
     }

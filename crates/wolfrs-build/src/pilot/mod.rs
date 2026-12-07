@@ -19,6 +19,7 @@
 //! `$WOLFRS_HOME/telemetry`, and no network client is involved.
 
 mod admission;
+mod budget;
 mod cgroup;
 mod controller;
 mod linker;
@@ -29,6 +30,7 @@ mod wrapper;
 pub use admission::{
     AdmissionError, RETRY_INTERVAL, STALE_AFTER, SlotGuard, acquire as acquire_slot,
 };
+pub use budget::{BUDGET_FILE, WATCH_INTERVAL, Watch, path as budget_path, read as read_budget};
 pub use cgroup::{CgroupLimits, parse_bytes, parse_cpu_max, parse_memory_max, parse_v1_memory};
 pub use controller::{Pressure, Schedule, TokenController, classify};
 pub use linker::{
@@ -40,9 +42,9 @@ pub use telemetry::{
     CrateProfile, CrateProfiles, HEAVY_CRATE_BYTES, TelemetryError, default_path as telemetry_path,
 };
 pub use wrapper::{
-    ADMISSION_TIMEOUT, DATABASE_ENV, DISABLE_ENV, LOW_PRIORITY_INCREMENT, NICE_ENV, PROFILE_ENV,
-    SLOTS_ENV, STATE_ENV, TELEMETRY_ENV, WrapperEnvironment, WrapperError, crate_name,
-    drain_window, effective_slots, run as run_wrapper,
+    ADMISSION_TIMEOUT, DATABASE_ENV, DISABLE_ENV, LOW_PRIORITY_INCREMENT, NICE_ENV, PRIORITY_ENV,
+    PROFILE_ENV, SLOTS_ENV, STATE_ENV, TELEMETRY_ENV, WrapperEnvironment, WrapperError, crate_name,
+    drain_window, effective_slots, granted_slots, run as run_wrapper,
 };
 
 /// Process priority applied to compiler launches.
@@ -211,6 +213,12 @@ impl PilotPlan {
         if let Some(nice) = &self.nice {
             environment.push((OsString::from(NICE_ENV), nice.as_os_str().to_os_string()));
         }
+        if self.priority == ProcessPriority::Low {
+            environment.push((
+                OsString::from(PRIORITY_ENV),
+                OsString::from(self.priority.as_str()),
+            ));
+        }
         if self.telemetry
             && let Some(database) = database
         {
@@ -244,14 +252,19 @@ pub fn plan(request: &PilotRequest) -> PilotPlan {
     let rustflags = linker
         .map(|choice| link_flags(choice, &request.target_os))
         .unwrap_or_default();
-    let nice = match request.priority {
-        ProcessPriority::Low => find_executable("nice", request.path_dirs.iter().cloned()),
-        ProcessPriority::Normal => None,
-    };
-    let priority = if nice.is_some() {
-        ProcessPriority::Low
+    // Unix lowers priority through `nice`; Windows sets the child's priority
+    // class at spawn time instead, so no auxiliary binary is required.
+    let nice = if cfg!(windows) {
+        None
     } else {
-        ProcessPriority::Normal
+        match request.priority {
+            ProcessPriority::Low => find_executable("nice", request.path_dirs.iter().cloned()),
+            ProcessPriority::Normal => None,
+        }
+    };
+    let priority = match request.priority {
+        ProcessPriority::Low if cfg!(windows) || nice.is_some() => ProcessPriority::Low,
+        _ => ProcessPriority::Normal,
     };
     PilotPlan {
         profile: request.profile,
@@ -345,9 +358,21 @@ mod tests {
         std::fs::set_permissions(path, permissions).expect("set permissions");
     }
 
-    #[cfg(not(unix))]
+    #[cfg(all(not(unix), not(windows)))]
     fn make_executable(_path: &Path) {}
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_low_priority_needs_no_auxiliary_binary() {
+        let mut request = request(ResourceProfile::Balanced);
+        request.priority = ProcessPriority::Low;
+        let plan = plan(&request);
+        assert_eq!(plan.priority, ProcessPriority::Low);
+        assert_eq!(plan.nice, None);
+        assert!(plan.describe().contains("priority low"));
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn low_priority_requires_a_trusted_nice() {
         let directory = tempfile::tempdir().expect("temporary directory");
@@ -395,6 +420,29 @@ mod tests {
         assert!(rendered.contains(&(RUSTC_WRAPPER_ENV.to_owned(), "/usr/bin/wolfrs".to_owned())));
         assert!(rendered.contains(&(TELEMETRY_ENV.to_owned(), "1".to_owned())));
         assert_eq!(rendered.len(), 7);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_low_priority_is_published_to_the_wrapper() {
+        let mut request = request(ResourceProfile::Balanced);
+        request.priority = ProcessPriority::Low;
+        let plan = plan(&request);
+        let environment = plan.environment(
+            Some(Path::new("C:\\bin\\wolfrs.exe")),
+            Path::new("C:\\work\\target\\wolfrs\\pilot"),
+            None,
+        );
+        let rendered: Vec<(String, String)> = environment
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        assert!(rendered.contains(&(PRIORITY_ENV.to_owned(), "low".to_owned())));
     }
 
     #[test]
